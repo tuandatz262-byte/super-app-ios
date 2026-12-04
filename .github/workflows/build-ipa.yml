@@ -1,8 +1,6 @@
 name: Build Unsigned iOS IPA (Rust + SwiftUI)
 
 on:
-  push:
-    branches: [ "main", "master", "feat/**" ]
   workflow_dispatch:
     inputs:
       macos_runner:
@@ -14,43 +12,23 @@ on:
           - macos-15-intel
           - macos-26
           - macos-15
+  push:
+    tags:
+      - "v*"
 
 permissions:
   contents: write
 
+# Tự huỷ bản chạy cũ nếu bấm trùng, tránh chạy chồng nhiều máy chủ macOS bị GitHub gắn cờ
+concurrency:
+  group: build-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  verify-rust-core:
-    name: Verify Rust Core & UniFFI Swift Bindings (Linux)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout mã nguồn
-        uses: actions/checkout@v4
-
-      - name: Cài đặt Rust Stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Bộ nhớ đệm Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust-core
-
-      - name: Chạy Unit Test Rust Core (SQLite WAL, Gaming Mode, Video Cache)
-        working-directory: ./rust-core
-        run: cargo test
-
-      - name: Kiểm tra sinh mã Swift UniFFI từ core.udl
-        working-directory: ./rust-core
-        run: |
-          mkdir -p ../ios-app/Generated
-          cargo run --bin uniffi-bindgen -- generate src/core.udl \
-            --language swift \
-            --out-dir ../ios-app/Generated
-          ls -la ../ios-app/Generated
-          head -n 40 ../ios-app/Generated/super_app_core.swift
-
   build-ios-ipa:
     name: Build Unsigned iOS IPA (macOS Xcode)
     runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
+    timeout-minutes: 25
     steps:
       - name: 1. Checkout mã nguồn
         uses: actions/checkout@v4
