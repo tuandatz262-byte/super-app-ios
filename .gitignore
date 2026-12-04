@@ -1,0 +1,13 @@
+# Rust build outputs
+rust-core/target/
+
+# Xcode / XcodeGen / IPA build outputs
+build/
+ios-app/SuperApp.xcodeproj/
+ios-app/Generated/*.swift
+ios-app/Generated/*.h
+ios-app/Generated/*.modulemap
+ios-app/Frameworks/*.xcframework/
+*.ipa
+*.xcarchive
+.DS_Store

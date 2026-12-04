@@ -1,0 +1,89 @@
+name: Build Unsigned iOS IPA (Rust + SwiftUI)
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-15
+
+    steps:
+      - name: 1. Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: 2. Cài đặt XcodeGen
+        run: brew install xcodegen
+
+      - name: 3. Cài đặt Rust Toolchain & Target iOS
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+
+      - name: 4. Chạy Unit Test lõi Rust (SQLite WAL, Gaming Mode, Video Cache)
+        working-directory: ./rust-core
+        run: cargo test
+
+      - name: 5. Biên dịch lõi Rust tối ưu cho iPhone thật (arm64) & Simulator
+        working-directory: ./rust-core
+        run: |
+          cargo build --release --lib --target aarch64-apple-ios
+          cargo build --release --lib --target aarch64-apple-ios-sim
+
+      - name: 6. Sinh mã cầu nối UniFFI (Swift & C Modulemap)
+        working-directory: ./rust-core
+        run: |
+          rm -rf ../ios-app/Generated target/ios-headers
+          mkdir -p ../ios-app/Generated target/ios-headers
+          cargo run --bin uniffi-bindgen -- generate src/core.udl \
+            --language swift \
+            --out-dir ../ios-app/Generated
+
+          # Tách riêng C Header + module.modulemap vào thư mục dành cho XCFramework
+          # để tránh xung đột duplicate modulemap trong XcodeGen target
+          cp ../ios-app/Generated/super_app_coreFFI.h target/ios-headers/
+          cp ../ios-app/Generated/super_app_coreFFI.modulemap target/ios-headers/module.modulemap
+          rm -f ../ios-app/Generated/super_app_coreFFI.h ../ios-app/Generated/super_app_coreFFI.modulemap
+          ls -la ../ios-app/Generated target/ios-headers
+
+      - name: 7. Đóng gói thư viện Rust thành XCFramework
+        run: |
+          rm -rf ios-app/Frameworks/super_app_core.xcframework
+          mkdir -p ios-app/Frameworks
+          xcodebuild -create-xcframework \
+            -library rust-core/target/aarch64-apple-ios/release/libsuper_app_core.a \
+            -headers rust-core/target/ios-headers \
+            -library rust-core/target/aarch64-apple-ios-sim/release/libsuper_app_core.a \
+            -headers rust-core/target/ios-headers \
+            -output ios-app/Frameworks/super_app_core.xcframework
+
+      - name: 8. Sinh dự án Xcode từ project.yml & Build .xcarchive (Unsigned)
+        working-directory: ./ios-app
+        run: |
+          xcodegen generate
+          xcodebuild archive \
+            -project SuperApp.xcodeproj \
+            -scheme SuperApp \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath ../build/SuperApp.xcarchive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: 9. Đóng gói file SuperApp-Unsigned.ipa sạch
+        run: |
+          rm -rf build/Payload build/SuperApp-Unsigned.ipa
+          mkdir -p build/Payload
+          cp -R build/SuperApp.xcarchive/Products/Applications/SuperApp.app build/Payload/
+          cd build
+          zip -r -q SuperApp-Unsigned.ipa Payload
+          ls -lh SuperApp-Unsigned.ipa
+
+      - name: 10. Xuất file SuperApp-Unsigned.ipa lên GitHub Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SuperApp-Unsigned-IPA
+          path: build/SuperApp-Unsigned.ipa
+          retention-days: 30

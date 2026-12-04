@@ -1,0 +1,66 @@
+namespace super_app_core {
+    // Khởi tạo hệ thống lõi Rust (SQLite WAL + Tokio Runtime + Cache)
+    void init_core(string db_path, string cache_dir, AppEventHandler handler);
+
+    // Module Chat Local-First & WebSocket
+    void connect_chat_server(string ws_url, string auth_token);
+    void send_text_message(string chat_id, string content);
+    sequence<ChatMessage> get_local_messages(string chat_id, u32 limit);
+    sequence<ChatRoom> get_chat_rooms();
+    void clear_chat_messages(string chat_id);
+
+    // Module Video Call & Gaming Voice Mode
+    void start_call(string target_user_id, string target_name, boolean video_enabled);
+    void accept_call(string call_id, string sdp_offer, boolean video_enabled);
+    void set_gaming_mode(boolean enabled);
+    void toggle_mic(boolean muted);
+    void toggle_camera(boolean enabled);
+    void end_call();
+
+    // Module Short Video Pre-Fetcher & Disk LRU Cache
+    string get_cached_video_path(string video_id, string remote_url);
+    void prefetch_video_queue(sequence<VideoItem> upcoming_videos);
+    CacheStats get_video_cache_stats();
+    u64 clear_old_video_cache(u64 max_size_mb);
+};
+
+dictionary ChatMessage {
+    string id;
+    string chat_id;
+    string sender_id;
+    string sender_name;
+    string content;
+    i64 timestamp;
+    boolean is_sent;
+};
+
+dictionary ChatRoom {
+    string id;
+    string name;
+    string avatar_symbol;
+    string last_message;
+    i64 last_timestamp;
+    boolean is_online;
+};
+
+dictionary VideoItem {
+    string id;
+    string url;
+    string author;
+    string description;
+    u32 likes_count;
+};
+
+dictionary CacheStats {
+    u32 file_count;
+    u64 total_bytes;
+    boolean prefetch_paused;
+};
+
+callback interface AppEventHandler {
+    void on_connection_status_changed(boolean is_connected, string status_label);
+    void on_new_message(ChatMessage message);
+    void on_incoming_call(string call_id, string caller_name, string sdp_offer, boolean is_video);
+    void on_call_state_changed(string state, string target_name, boolean is_video, boolean is_gaming_mode);
+    void on_video_prefetched(string video_id, string local_path);
+};

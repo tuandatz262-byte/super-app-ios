@@ -1,0 +1,33 @@
+[package]
+name = "super_app_core"
+version = "1.0.0"
+edition = "2021"
+description = "High-performance Rust core engine for SuperApp iOS (Local-First SQLite WAL, Async WebSocket, Gaming Voice State & Video Prefetcher)"
+
+[lib]
+name = "super_app_core"
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+tokio = { version = "1.40", features = ["rt-multi-thread", "sync", "time", "fs", "io-util", "macros"] }
+uniffi = { version = "0.28", features = ["cli"] }
+tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+futures-util = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["default-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.10", features = ["v4"] }
+
+[build-dependencies]
+uniffi = { version = "0.28", features = ["build"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
