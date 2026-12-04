@@ -4,6 +4,16 @@ on:
   push:
     branches: [ "main", "master", "feat/**" ]
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "Chọn máy chủ macOS build IPA (mặc định macos-15-intel tránh nghẽn hàng đợi arm64)"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26
+          - macos-15
 
 jobs:
   verify-rust-core:
@@ -36,14 +46,14 @@ jobs:
           head -n 40 ../ios-app/Generated/super_app_core.swift
 
   build-ios-ipa:
-    name: Build Unsigned iOS IPA (macOS Apple Silicon)
-    runs-on: macos-26
+    name: Build Unsigned iOS IPA (macOS Xcode)
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     steps:
       - name: 1. Checkout mã nguồn
         uses: actions/checkout@v4
 
       - name: 2. Cài đặt XcodeGen
-        run: brew install xcodegen
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       - name: 3. Cài đặt Rust Toolchain & Target iOS
         uses: dtolnay/rust-toolchain@stable

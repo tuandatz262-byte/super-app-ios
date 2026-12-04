@@ -8,7 +8,7 @@ enum AppThemeOption: String, CaseIterable {
 }
 
 /// Cầu nối thread-safe giữa Rust Core (UniFFI) và giao diện SwiftUI.
-final class CoreBridge: ObservableObject, AppEventHandler {
+final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
     static let shared = CoreBridge()
 
     @Published var isConnected: Bool = true

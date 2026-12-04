@@ -1,6 +1,6 @@
 # SuperApp iOS — Rust Core (UniFFI) + SwiftUI
 
-Ứng dụng iOS Native hiệu năng cao kết hợp lõi **Rust Core (`super_app_core`)** và giao diện **SwiftUI**, tích hợp quy trình **GitHub Actions tự động đóng gói `SuperApp-Unsigned.ipa`** trên máy chủ Apple Silicon (`macos-15`) để tự ký (Sign) cài lên iPhone.
+Ứng dụng iOS Native hiệu năng cao kết hợp lõi **Rust Core (`super_app_core`)** và giao diện **SwiftUI**, tích hợp quy trình **GitHub Actions tự động đóng gói `SuperApp-Unsigned.ipa`** trên máy chủ macOS Xcode (`macos-15-intel` / `macos-26`) để tự ký (Sign) cài lên iPhone.
 
 ## Tính năng chính
 1. **SuperChat (Local-First SQLite WAL + Async WebSocket TLS)**
