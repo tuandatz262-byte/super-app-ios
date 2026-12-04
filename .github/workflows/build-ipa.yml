@@ -2,12 +2,12 @@ name: Build Unsigned iOS IPA (Rust + SwiftUI)
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ "main", "master", "feat/**" ]
   workflow_dispatch:
 
 jobs:
   build-ios-ipa:
-    runs-on: macos-15
+    runs-on: macos-latest
 
     steps:
       - name: 1. Checkout mã nguồn
@@ -20,6 +20,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
+
+      - name: 3b. Bộ nhớ đệm Cargo (Tăng tốc build)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
 
       - name: 4. Chạy Unit Test lõi Rust (SQLite WAL, Gaming Mode, Video Cache)
         working-directory: ./rust-core
