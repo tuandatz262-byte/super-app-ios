@@ -1,22 +1,32 @@
-# SuperApp iOS — Rust Core (UniFFI) + SwiftUI
+# SuperApp VN iOS v2.0 — Rust Core (UniFFI) + SwiftUI + CallKit + TikTok + PHP 8 Backend
 
-Ứng dụng iOS Native hiệu năng cao kết hợp lõi **Rust Core (`super_app_core`)** và giao diện **SwiftUI**, tích hợp quy trình **GitHub Actions tự động đóng gói `SuperApp-Unsigned.ipa`** trên máy chủ macOS Xcode (`macos-15-intel` / `macos-26`) để tự ký (Sign) cài lên iPhone.
+Siêu ứng dụng iOS Native kết hợp **Messenger + Telegram + Zalo + Discord + Facebook + TikTok**, vận hành bằng lõi **Rust Core (`super_app_core`)**, giao diện **SwiftUI + Apple CallKit**, cùng Backend **PHP 8 + SQLite WAL** chạy trực tiếp trên x10Hosting (`https://nexusaivn.site/superapp-api/`).
 
-## Tính năng chính
-1. **SuperChat (Local-First SQLite WAL + Async WebSocket TLS)**
-   - Lưu tin nhắn trực tiếp vào SQLite chế độ `WAL` do Rust quản lý (`<1ms` phản hồi tức thì, chạy mượt cả khi offline).
-   - Hỗ trợ kết nối WebSocket thật (`ws://` / `wss://` qua Apple `Security.framework`), tìm kiếm hội thoại, gợi ý nhắn nhanh 1 chạm.
-2. **Video Call HD & Gaming Voice Mode (Chống nhảy Ping)**
-   - `AudioSessionManager` cấu hình `AVAudioSession` chế độ `.voiceChat` + `.mixWithOthers` + bộ đệm `10ms` để **vừa chơi game vừa gọi thoại không bị mất tiếng game**.
-   - Thanh gọi nổi xuyên suốt 3 Tab + bảng điều khiển Fullscreen hiển thị băng thông (`20 kbps Opus DTX`), Micro, Camera, Loa ngoài.
-3. **Short Video Feed (Lướt dọc kiểu TikTok + Rust Disk Pre-fetcher)**
-   - Lõi Rust tải ngầm sẵn 3MB đầu của video tiếp theo vào bộ nhớ đệm đĩa (ghi nguyên tử `.part` -> `.mp4`).
-   - Tự động dừng tải video nền ngay khi phát hiện cuộc gọi hoặc bật **Gaming Mode** để nhường 100% băng thông cho game.
-4. **Tab Lõi Rust & Cài đặt**
-   - Theo dõi trực tiếp SQLite WAL, cấu hình WebSocket URL/Token, xem dung lượng bộ nhớ đệm Video & xoá cache LRU 1 chạm, đổi giao diện Tối/Sáng/Hệ thống.
+## Tính năng nổi bật v2.0
+1. **Cuộc gọi CallKit thật + Hiệu ứng âm thanh + Camera HD + Gaming Voice Mode**
+   - Tích hợp **Apple CallKit (`CXProvider`)**: hiện cuộc gọi thật trên màn hình khoá iPhone, thanh xanh trạng thái / Dynamic Island, đồng bộ Mute & Cúp máy với hệ thống iOS.
+   - **Bộ tổng hợp âm thanh thật (PCM WAV)**: chuông chờ `tút... tút...`, nhạc chuông cuộc gọi đến + rung, âm thanh kết nối / cúp máy kiểu Discord, âm thanh Gaming Mode và gửi/nhận tin nhắn.
+   - **Camera thật (`AVCaptureSession`)** hỗ trợ lật Camera Trước/Sau khi gọi Video Call + **đo sóng giọng nói Micro thật** theo thời gian thực.
+   - **Gaming Voice Mode (`10ms`, `mixWithOthers`, `20kbps`)**: vừa chơi game vừa gọi thoại không mất tiếng game, tự dừng tải video nền chống nhảy Ping.
+2. **Video ngắn đấu trực tiếp từ TikTok + Bộ đệm đĩa Rust 0ms**
+   - Luồng **TikTok Đề xuất VN**, **Tìm kiếm TikTok theo từ khoá / `#hashtag`**, và **Dán link TikTok phát HD không logo**.
+   - Tích hợp lõi Rust Disk Pre-Fetcher tự lưu đệm video vào bộ nhớ máy để vuốt 0ms.
+3. **Tài khoản Gmail + Xác thực OTP 6 số qua Gmail + Trang cá nhân**
+   - Đăng ký bằng **Gmail, mật khẩu, tên hiển thị, `@username`**, nhận **mã OTP 6 chữ số gửi thẳng tới Gmail** (hỗ trợ Gmail SMTP SSL/STARTTLS và Google Apps Script HTTPS Relay).
+   - **Trang cá nhân đầy đủ**: đổi **Ảnh đại diện**, **Ảnh bìa** từ Thư viện ảnh iPhone, tiểu sử (Bio), trạng thái hoạt động (Đang rảnh / Đang leo Rank 🎮 / Không làm phiền).
+4. **Mạng xã hội hợp nhất (5 Tab)**
+   - **Chat**: Bạn bè Online, tạo **Nhóm Chat / Squad Voice**, gửi ảnh từ iPhone, thả cảm xúc Emoji (`❤️ 🔥 😂 👍 🎮`), mời thêm thành viên bằng `@username`, gọi CallKit 1 chạm.
+   - **Bảng tin**: Đăng trạng thái + ảnh thật, thả tim & bình luận trực tiếp.
+   - **TikTok**: Xem & tìm video trực tiếp từ TikTok.
+   - **Bạn bè & `@User`**: Tìm toàn hệ thống theo `@username`, gửi/chấp nhận lời mời kết bạn.
+   - **Cá nhân & Lõi Rust**: Chỉnh sửa hồ sơ, Test cuộc gọi đến CallKit toàn màn hình, cấp đủ 5 quyền iPhone (Micro, Camera, Thông báo, Ảnh, Danh bạ), chẩn đoán SQLite WAL & dọn cache LRU.
 
-## Cách tải file `.IPA` về ký lên iPhone
-1. Vào tab **Actions** trên GitHub Repository này -> chọn workflow **Build Unsigned iOS IPA (Rust + SwiftUI)**.
-2. Đợi tiến trình chạy xong hiện dấu tích xanh.
-3. Kéo xuống mục **Artifacts** -> tải **`SuperApp-Unsigned-IPA.zip`** -> giải nén lấy **`SuperApp-Unsigned.ipa`**.
-4. Dùng **Sideloadly, AltStore, SideStore, ESign hoặc Scarlet** ký chứng chỉ cá nhân và cài trực tiếp lên iPhone.
+## Triển khai Backend lên x10Hosting (`nexusaivn.site/superapp-api/`)
+Thêm các **GitHub Repository Secrets** trong repo `tuandatzdemo-cyber/super-app-ios` → *Settings → Secrets and variables → Actions*:
+- `FTP_SERVER`, `FTP_USERNAME`, `FTP_PASSWORD`: Thông tin FTPS x10Hosting (giống web `nexusaivn.site`).
+- `SMTP_USER`: Địa chỉ Gmail gửi OTP (VD: `tenban@gmail.com`).
+- `SMTP_PASS`: **Mật khẩu ứng dụng (App Password) 16 ký tự** của Google Account (tạo tại *Tài khoản Google → Bảo mật → Xác minh 2 bước → Mật khẩu ứng dụng*).
+- `APP_SECRET`: Chuỗi bí mật bất kỳ (tối thiểu 32 ký tự) để ký phiên đăng nhập.
+- *(Tuỳ chọn nếu x10Hosting chặn cổng SMTP 465/587)*: `GMAIL_SCRIPT_URL` & `GMAIL_SCRIPT_KEY` từ file `server-php/google-apps-script-gmail-relay.gs`.
+
+Sau khi lưu Secrets, vào tab **Actions → Deploy SuperApp PHP Backend to x10Hosting → Run workflow** để tự động đẩy API lên `public_html/superapp-api/` (không đụng chạm trang chủ `nexusaivn.site`).

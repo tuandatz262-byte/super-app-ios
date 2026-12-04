@@ -1,0 +1,80 @@
+name: Deploy SuperApp PHP Backend to x10Hosting
+
+on:
+  push:
+    branches: [ "main", "master", "feat/**" ]
+    paths:
+      - "server-php/**"
+      - ".github/workflows/deploy-backend.yml"
+  workflow_dispatch:
+
+jobs:
+  deploy-php-backend:
+    name: Deploy server-php to public_html/superapp-api (FTPS)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Kiểm tra cú pháp PHP 8
+        run: |
+          php -l server-php/index.php
+          php -l server-php/mailer.php
+          php -l server-php/config.sample.php
+
+      - name: Kiểm tra GitHub Secrets FTP & SMTP
+        id: check
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          if [ -n "$FTP_SERVER" ] && [ -n "$FTP_USERNAME" ] && [ -n "$FTP_PASSWORD" ]; then
+            echo "ftp_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ftp_ready=false" >> "$GITHUB_OUTPUT"
+            echo "Chưa có FTP_SERVER / FTP_USERNAME / FTP_PASSWORD trong Repository Secrets của super-app-ios -> bỏ qua bước upload FTPS."
+          fi
+
+      - name: Sinh file config.php bảo mật từ GitHub Secrets
+        if: steps.check.outputs.ftp_ready == 'true'
+        env:
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          GMAIL_SCRIPT_URL: ${{ secrets.GMAIL_SCRIPT_URL }}
+          GMAIL_SCRIPT_KEY: ${{ secrets.GMAIL_SCRIPT_KEY }}
+          PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL }}
+        run: |
+          php -r '
+            $cfg = [
+              "APP_SECRET" => getenv("APP_SECRET") ?: bin2hex(random_bytes(32)),
+              "SMTP_HOST" => "smtp.gmail.com",
+              "SMTP_USER" => getenv("SMTP_USER") ?: "",
+              "SMTP_PASS" => getenv("SMTP_PASS") ?: "",
+              "SMTP_FROM_NAME" => "SuperApp VN",
+              "GMAIL_SCRIPT_URL" => getenv("GMAIL_SCRIPT_URL") ?: "",
+              "GMAIL_SCRIPT_KEY" => getenv("GMAIL_SCRIPT_KEY") ?: "",
+              "PUBLIC_BASE_URL" => getenv("PUBLIC_BASE_URL") ?: "https://nexusaivn.site/superapp-api",
+            ];
+            file_put_contents("server-php/config.php", "<?php\nreturn " . var_export($cfg, true) . ";\n");
+          '
+          php -l server-php/config.php
+
+      - name: Upload server-php lên public_html/superapp-api/ qua FTPS (không ảnh hưởng trang chủ web)
+        if: steps.check.outputs.ftp_ready == 'true'
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftps
+          security: loose
+          port: 21
+          local-dir: ./server-php/
+          server-dir: ${{ secrets.FTP_API_DIR || 'public_html/superapp-api/' }}
+          dangerous-clean-slate: false
+          exclude: |
+            data/**
+            uploads/**
+            cache/**

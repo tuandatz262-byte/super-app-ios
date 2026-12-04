@@ -11,3 +11,9 @@ ios-app/Frameworks/*.xcframework/
 *.ipa
 *.xcarchive
 .DS_Store
+
+# PHP backend runtime & secrets
+server-php/config.php
+server-php/data/
+server-php/uploads/
+server-php/cache/

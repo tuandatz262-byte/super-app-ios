@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>2.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UIApplicationSceneManifest</key>
@@ -39,11 +39,17 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>NSCameraUsageDescription</key>
-    <string>Truy cập Camera cho cuộc gọi Video Call HD và quay video ngắn.</string>
+    <string>SuperApp cần Camera để gọi Video Call HD trực tiếp, chụp ảnh đại diện và đăng khoảnh khắc.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Truy cập Micro để gọi thoại HD và đàm thoại Gaming Voice Mode không gián đoạn.</string>
+    <string>SuperApp cần Micro để gọi thoại CallKit HD và bật Gaming Voice Mode không gián đoạn.</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>Truy cập thư viện ảnh để gửi hình ảnh và video chất lượng gốc.</string>
+    <string>SuperApp cần quyền Thư viện ảnh để đổi ảnh đại diện, ảnh bìa, gửi ảnh trong nhóm chat và đăng bài.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>SuperApp cần quyền lưu ảnh/video về Thư viện ảnh trên iPhone của bạn.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>SuperApp dùng Danh bạ để gợi ý tìm nhanh bạn bè và kết nối cuộc gọi CallKit.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>SuperApp dùng mạng cục bộ để tối ưu độ trễ kết nối thoại Gaming Voice và Video Call.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>
