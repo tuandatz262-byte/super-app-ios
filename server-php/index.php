@@ -114,9 +114,21 @@ try {
         if ($method === 'POST' && $route === '/admin/settings') {
             handle_admin_save_settings($db, $cfg, $cfgPath, $body);
         }
+        if ($method === 'POST' && $route === '/admin/users/create') {
+            handle_admin_create_user($db, $body);
+        }
+        if ($method === 'POST' && $route === '/admin/users/reset-password') {
+            handle_admin_reset_password($db, $body);
+        }
+        if ($method === 'POST' && $route === '/admin/users/toggle-ban') {
+            handle_admin_toggle_ban($db, $body);
+        }
+        if ($method === 'POST' && $route === '/admin/broadcast') {
+            handle_admin_broadcast($db, $body);
+        }
         if ($method === 'POST' && $route === '/admin/users/delete') {
             $uid = trim((string)($body['user_id'] ?? ''));
-            if ($uid === '' || $uid === 'user_superbot') {
+            if ($uid === '' || $uid === 'user_superbot' || $uid === 'user_squad_host') {
                 respond(400, ['ok' => false, 'error' => 'Không thể xoá tài khoản hệ thống này.']);
             }
             $db->prepare('DELETE FROM users WHERE id = ?')->execute([$uid]);
@@ -138,6 +150,12 @@ try {
             $db->prepare('DELETE FROM posts WHERE id = ?')->execute([$pid]);
             $db->prepare('DELETE FROM post_likes WHERE post_id = ?')->execute([$pid]);
             $db->prepare('DELETE FROM post_comments WHERE post_id = ?')->execute([$pid]);
+            respond(200, ['ok' => true]);
+        }
+        if ($method === 'POST' && $route === '/admin/tiktok-comments/delete') {
+            $cid = trim((string)($body['comment_id'] ?? ''));
+            if ($cid === '') respond(400, ['ok' => false, 'error' => 'Thiếu comment_id.']);
+            $db->prepare('DELETE FROM tiktok_comments WHERE id = ?')->execute([$cid]);
             respond(200, ['ok' => true]);
         }
         if ($method === 'POST' && $route === '/admin/clear-tiktok-cache') {
@@ -393,17 +411,20 @@ function init_db(PDO $db): void {
         );
     ");
 
-    // Di trú an toàn cột phone cho cơ sở dữ liệu cũ trên hosting mà không mất dữ liệu
+    // Di trú an toàn cột phone và is_banned cho cơ sở dữ liệu cũ trên hosting mà không mất dữ liệu
     $cols = $db->query('PRAGMA table_info(users)')->fetchAll();
     $hasPhoneCol = false;
+    $hasBannedCol = false;
     foreach ($cols as $col) {
-        if (($col['name'] ?? '') === 'phone') {
-            $hasPhoneCol = true;
-            break;
-        }
+        $cname = (string)($col['name'] ?? '');
+        if ($cname === 'phone') $hasPhoneCol = true;
+        if ($cname === 'is_banned') $hasBannedCol = true;
     }
     if (!$hasPhoneCol) {
         $db->exec("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
+    }
+    if (!$hasBannedCol) {
+        $db->exec('ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0');
     }
     $db->exec('CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone)');
 
@@ -411,7 +432,7 @@ function init_db(PDO $db): void {
     if ($botCount === 0) {
         $now = time();
         $stmt = $db->prepare('INSERT OR IGNORE INTO users (id, phone, email, username, display_name, password_hash, bio, status_text, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-        $stmt->execute(['user_superbot', '0900000001', 'bot@superapp.vn', 'superapp_vn', 'SuperApp Official', password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT), 'Trợ lý cộng đồng SuperApp VN · Rust Core v2.3', 'Luôn trực tuyến', $now, $now]);
+        $stmt->execute(['user_superbot', '0900000001', 'bot@superapp.vn', 'superapp_vn', 'SuperApp Official', password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT), 'Trợ lý cộng đồng SuperApp VN · Rust Core v2.4', 'Luôn trực tuyến', $now, $now]);
         $stmt->execute(['user_squad_host', '0900000002', 'squad@superapp.vn', 'minh_carry', 'Minh Carry 5v5', password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT), 'Chuyên leo rank Liên Quân / PUBG · Gaming Voice 20kbps', 'Đang leo Rank 🎮', $now, $now]);
 
         $db->prepare('INSERT OR IGNORE INTO chats (id, name, description, avatar_symbol, is_group, is_voice_squad, creator_id, created_at) VALUES (?, ?, ?, ?, 1, 1, ?, ?)')
@@ -425,7 +446,7 @@ function init_db(PDO $db): void {
             ->execute(['welcome-msg-1', 'squad-global', 'user_squad_host', 'Chào mừng anh em vào Squad Leo Rank! Dùng chung Android & iPhone gọi Voice 20kbps cực mượt 🎮', $now - 120]);
 
         $db->prepare('INSERT OR IGNORE INTO posts (id, author_id, content, created_at) VALUES (?, ?, ?, ?)')
-            ->execute(['post-welcome-1', 'user_superbot', 'Chào mừng đến với SuperApp VN v2.3! Đồng bộ 100% Android + iPhone, lõi Rust Core mạnh mẽ, tạo tài khoản ngay bằng SĐT không cần OTP 🚀🔥', $now - 300]);
+            ->execute(['post-welcome-1', 'user_superbot', 'Chào mừng đến với SuperApp VN v2.4! Đồng bộ 100% Android + iPhone, lõi Rust Core mạnh mẽ, tạo tài khoản ngay bằng SĐT không cần OTP 🚀🔥', $now - 300]);
     }
 }
 
@@ -451,42 +472,149 @@ function normalize_phone_vn(string $raw): string {
 }
 
 // ============================================================================
-// ADMIN HANDLERS
+// ADMIN HANDLERS (v2.4 FULL CONSOLE)
 // ============================================================================
 
 function handle_admin_dashboard(PDO $db, array $cfg): void {
     $cutoff = time() - 300;
-    $users = $db->query('SELECT id, phone, email, username, display_name, avatar_url, bio, status_text, last_seen, created_at FROM users ORDER BY created_at DESC LIMIT 100')->fetchAll();
+    $users = $db->query('SELECT id, phone, email, username, display_name, avatar_url, bio, status_text, is_banned, last_seen, created_at FROM users ORDER BY created_at DESC LIMIT 200')->fetchAll();
     $groups = $db->query('
         SELECT c.id, c.name, c.description, c.is_voice_squad, c.created_at,
                (SELECT COUNT(*) FROM chat_members cm WHERE cm.chat_id = c.id) AS member_count,
                (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS message_count
-        FROM chats c WHERE c.is_group = 1 ORDER BY c.created_at DESC LIMIT 50
+        FROM chats c WHERE c.is_group = 1 ORDER BY c.created_at DESC LIMIT 60
     ')->fetchAll();
     $posts = $db->query('
         SELECT p.id, p.content, p.image_url, p.created_at, u.display_name, u.username,
-               (SELECT COUNT(*) FROM post_likes pl WHERE pl.post_id = p.id) AS likes_count
-        FROM posts p INNER JOIN users u ON u.id = p.author_id ORDER BY p.created_at DESC LIMIT 50
+               (SELECT COUNT(*) FROM post_likes pl WHERE pl.post_id = p.id) AS likes_count,
+               (SELECT COUNT(*) FROM post_comments pc WHERE pc.post_id = p.id) AS comments_count
+        FROM posts p INNER JOIN users u ON u.id = p.author_id ORDER BY p.created_at DESC LIMIT 60
+    ')->fetchAll();
+    $tiktokComments = $db->query('
+        SELECT id, video_id, author_name, author_username, content, likes_count, created_at
+        FROM tiktok_comments ORDER BY created_at DESC LIMIT 60
     ')->fetchAll();
 
-    $onlineCnt = (int)$db->query("SELECT COUNT(*) FROM users WHERE last_seen >= {$cutoff}")->fetchColumn();
+    $totalUsers = (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
+    $onlineCnt = (int)$db->query("SELECT COUNT(*) FROM users WHERE is_banned = 0 AND last_seen >= {$cutoff}")->fetchColumn();
+    $bannedCnt = (int)$db->query('SELECT COUNT(*) FROM users WHERE is_banned = 1')->fetchColumn();
+    $groupsCnt = (int)$db->query('SELECT COUNT(*) FROM chats WHERE is_group = 1')->fetchColumn();
     $msgCnt = (int)$db->query('SELECT COUNT(*) FROM messages')->fetchColumn();
+    $postsCnt = (int)$db->query('SELECT COUNT(*) FROM posts')->fetchColumn();
     $ttCmtCnt = (int)$db->query('SELECT COUNT(*) FROM tiktok_comments')->fetchColumn();
 
     respond(200, [
         'ok' => true,
         'stats' => [
-            'users' => count($users),
+            'users' => $totalUsers,
             'online' => $onlineCnt,
-            'groups' => count($groups),
+            'banned' => $bannedCnt,
+            'groups' => $groupsCnt,
             'messages' => $msgCnt,
-            'posts' => count($posts),
+            'posts' => $postsCnt,
             'tiktok_comments' => $ttCmtCnt,
         ],
         'users' => $users,
         'groups' => $groups,
         'posts' => $posts,
+        'tiktok_comments' => $tiktokComments,
     ]);
+}
+
+function handle_admin_create_user(PDO $db, array $body): void {
+    $phone = normalize_phone_vn((string)($body['phone'] ?? ''));
+    $username = ltrim(strtolower(trim((string)($body['username'] ?? ''))), '@');
+    $displayName = trim((string)($body['display_name'] ?? ''));
+    $password = (string)($body['password'] ?? '');
+
+    if (strlen($phone) < 9 || strlen($phone) > 12) {
+        respond(400, ['ok' => false, 'error' => 'Số điện thoại phải từ 9–11 chữ số.']);
+    }
+    if (!preg_match('/^[a-z0-9_.]{3,24}$/', $username)) {
+        respond(400, ['ok' => false, 'error' => 'Username @ chỉ gồm chữ thường, số, _ hoặc . (3–24 ký tự).']);
+    }
+    if (strlen($password) < 6) {
+        respond(400, ['ok' => false, 'error' => 'Mật khẩu phải ít nhất 6 ký tự.']);
+    }
+    if (mb_strlen($displayName) < 2) {
+        $displayName = $username;
+    }
+
+    $synthEmail = $phone . '@phone.superapp.vn';
+    $chk = $db->prepare('SELECT id FROM users WHERE phone = ? OR email = ? OR username = ?');
+    $chk->execute([$phone, $synthEmail, $username]);
+    if ($chk->fetch()) {
+        respond(409, ['ok' => false, 'error' => 'Số điện thoại hoặc @username này đã tồn tại trên hệ thống!']);
+    }
+
+    $uid = 'u_' . bin2hex(random_bytes(8));
+    $now = time();
+    $db->prepare('INSERT INTO users (id, phone, email, username, display_name, password_hash, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        ->execute([$uid, $phone, $synthEmail, $username, $displayName, password_hash($password, PASSWORD_BCRYPT), $now, $now]);
+    $db->prepare('INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
+        ->execute(['squad-global', $uid, 'member', $now]);
+    $db->prepare('INSERT OR IGNORE INTO friendships (id, requester_id, addressee_id, status, created_at) VALUES (?, ?, ?, ?, ?)')
+        ->execute(['fr_' . bin2hex(random_bytes(6)), 'user_superbot', $uid, 'accepted', $now]);
+
+    $stmt = $db->prepare('SELECT * FROM users WHERE id = ?');
+    $stmt->execute([$uid]);
+    respond(200, ['ok' => true, 'message' => "Đã tạo tài khoản @{$username} thành công!", 'user' => format_user($db, $stmt->fetch())]);
+}
+
+function handle_admin_reset_password(PDO $db, array $body): void {
+    $uid = trim((string)($body['user_id'] ?? ''));
+    $newPass = (string)($body['new_password'] ?? '');
+    if ($uid === '' || $uid === 'user_superbot') {
+        respond(400, ['ok' => false, 'error' => 'Không thể đổi mật khẩu tài khoản hệ thống.']);
+    }
+    if (strlen($newPass) < 6) {
+        respond(400, ['ok' => false, 'error' => 'Mật khẩu mới phải có ít nhất 6 ký tự.']);
+    }
+    $stmt = $db->prepare('UPDATE users SET password_hash = ? WHERE id = ?');
+    $stmt->execute([password_hash($newPass, PASSWORD_BCRYPT), $uid]);
+    if ($stmt->rowCount() === 0) {
+        respond(404, ['ok' => false, 'error' => 'Không tìm thấy thành viên này.']);
+    }
+    respond(200, ['ok' => true, 'message' => 'Đã đặt lại mật khẩu mới thành công!']);
+}
+
+function handle_admin_toggle_ban(PDO $db, array $body): void {
+    $uid = trim((string)($body['user_id'] ?? ''));
+    if ($uid === '' || $uid === 'user_superbot' || $uid === 'user_squad_host') {
+        respond(400, ['ok' => false, 'error' => 'Không thể khoá tài khoản hệ thống.']);
+    }
+    $stmt = $db->prepare('SELECT is_banned, username FROM users WHERE id = ?');
+    $stmt->execute([$uid]);
+    $row = $stmt->fetch();
+    if (!$row) {
+        respond(404, ['ok' => false, 'error' => 'Không tìm thấy thành viên.']);
+    }
+    $next = ((int)$row['is_banned'] === 1) ? 0 : 1;
+    $db->prepare('UPDATE users SET is_banned = ?, status_text = ? WHERE id = ?')
+        ->execute([$next, $next ? 'Đã bị khoá' : 'Đang rảnh', $uid]);
+    respond(200, [
+        'ok' => true,
+        'is_banned' => $next === 1,
+        'message' => $next ? "Đã khoá tài khoản @{$row['username']}." : "Đã mở khoá tài khoản @{$row['username']}.",
+    ]);
+}
+
+function handle_admin_broadcast(PDO $db, array $body): void {
+    $target = trim((string)($body['target'] ?? 'both'));
+    $content = trim((string)($body['content'] ?? ''));
+    if ($content === '') {
+        respond(400, ['ok' => false, 'error' => 'Vui lòng nhập nội dung thông báo hệ thống.']);
+    }
+    $now = time();
+    if ($target === 'chat' || $target === 'both') {
+        $db->prepare('INSERT INTO messages (id, chat_id, sender_id, content, created_at) VALUES (?, ?, ?, ?, ?)')
+            ->execute(['msg_sys_' . bin2hex(random_bytes(6)), 'squad-global', 'user_superbot', '📢 [THÔNG BÁO HỆ THỐNG] ' . $content, $now]);
+    }
+    if ($target === 'feed' || $target === 'both') {
+        $db->prepare('INSERT INTO posts (id, author_id, content, created_at) VALUES (?, ?, ?, ?)')
+            ->execute(['post_sys_' . bin2hex(random_bytes(6)), 'user_superbot', '📢 ' . $content, $now]);
+    }
+    respond(200, ['ok' => true, 'message' => 'Đã phát thông báo hệ thống tới toàn bộ máy Android & iPhone!']);
 }
 
 function handle_admin_save_settings(PDO $db, array $cfg, string $cfgPath, array $body): void {
@@ -588,6 +716,9 @@ function handle_login(PDO $db, array $cfg, array $body): void {
 
     if (!$user || !password_verify($password, (string)$user['password_hash'])) {
         respond(401, ['ok' => false, 'error' => 'Sai số điện thoại / @username hoặc mật khẩu.']);
+    }
+    if ((int)($user['is_banned'] ?? 0) === 1) {
+        respond(403, ['ok' => false, 'error' => 'Tài khoản này đã bị Quản trị viên tạm khoá.']);
     }
 
     $db->prepare('UPDATE users SET last_seen = ? WHERE id = ?')->execute([time(), $user['id']]);
@@ -1457,12 +1588,13 @@ function try_auth(PDO $db, array $cfg): ?array {
     $stmt = $db->prepare('SELECT * FROM users WHERE id = ?');
     $stmt->execute([$data['uid']]);
     $u = $stmt->fetch();
-    return $u ?: null;
+    if (!$u || (int)($u['is_banned'] ?? 0) === 1) return null;
+    return $u;
 }
 
 function require_auth(PDO $db, array $cfg): array {
     $u = try_auth($db, $cfg);
-    if (!$u) respond(401, ['ok' => false, 'error' => 'Vui lòng đăng nhập để sử dụng tính năng này.']);
+    if (!$u) respond(401, ['ok' => false, 'error' => 'Phiên đăng nhập không hợp lệ hoặc tài khoản đã bị khoá.']);
     $db->prepare('UPDATE users SET last_seen = ? WHERE id = ?')->execute([time(), $u['id']]);
     $u['last_seen'] = time();
     return $u;
