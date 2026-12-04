@@ -9,6 +9,8 @@ ios-app/Generated/*.h
 ios-app/Generated/*.modulemap
 ios-app/Frameworks/*.xcframework/
 *.ipa
+*.apk
+*.jks
 *.xcarchive
 .DS_Store
 

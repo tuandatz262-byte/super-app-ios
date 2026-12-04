@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="SuperAppTheme" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/obsidian_bg</item>
+        <item name="android:colorBackground">@color/obsidian_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/obsidian_bg</item>
+        <item name="android:colorAccent">@color/accent_orange</item>
+        <item name="android:colorPrimary">@color/accent_orange</item>
+        <item name="android:textColorPrimary">#F7F9FC</item>
+        <item name="android:textColorSecondary">#98A2B3</item>
+        <item name="android:editTextColor">#FFFFFF</item>
+        <item name="android:textColorHint">#7B869C</item>
+    </style>
+</resources>

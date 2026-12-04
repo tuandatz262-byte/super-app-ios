@@ -1,0 +1,984 @@
+package com.custom.superapp.android;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Khách hàng API dùng chung 100% với SuperApp iPhone (https://nexusaivn.site/superapp-api/).
+ * Đồng bộ Tài khoản, Chat 1-1/Nhóm, Ảnh, Bảng tin, Bạn bè, Tín hiệu gọi điện Android <-> iOS,
+ * và quản lý hàng đợi TikTok Sliding Window (20 -> +20 -> Xoá 20 cũ, giới hạn chắc chắn <= 50 video).
+ */
+public final class ApiClient {
+    public static final String DEFAULT_API_URL = "https://nexusaivn.site/superapp-api";
+    private static final String PREFS = "superapp_vn_prefs";
+
+    private final SharedPreferences prefs;
+    private final LocalCacheStore localStore;
+    private final ExecutorService netExec = Executors.newFixedThreadPool(4);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    public String apiBaseUrl;
+    public String authToken;
+    public Models.UserProfile currentUser;
+    public boolean isGuestLocalMode = false;
+    public String serverHealthLabel = "Đang kiểm tra máy chủ...";
+
+    // Dữ liệu TikTok Sliding Window (20 -> +20 -> Xoá 20 cũ, tối đa 50)
+    public final List<Models.TikTokVideo> tiktokVideos = new ArrayList<>();
+    public String tiktokSourceLabel = "TikTok VN";
+    private final List<String> recentSeenTikTokIds = new ArrayList<>();
+    private final int tikTokBatchSize = 20;
+    private final int tikTokMaxWindowSize = 50;
+    private int tikTokFeedRound = 0;
+    private volatile boolean isFetchingMoreTikTok = false;
+
+    public interface Callback<T> {
+        void onSuccess(T data);
+        void onError(String message);
+    }
+
+    public ApiClient(Context ctx, LocalCacheStore localStore) {
+        this.prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this.localStore = localStore;
+        this.apiBaseUrl = prefs.getString("api_base_url", DEFAULT_API_URL);
+        this.authToken = prefs.getString("auth_token", "");
+        String userJson = prefs.getString("cached_user", "");
+        if (!userJson.isEmpty()) {
+            try {
+                this.currentUser = Models.UserProfile.fromJson(new JSONObject(userJson));
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public boolean isSignedIn() {
+        return (!authToken.isEmpty() && currentUser != null) || isGuestLocalMode;
+    }
+
+    public void setApiBaseUrl(String url) {
+        this.apiBaseUrl = url == null || url.trim().isEmpty() ? DEFAULT_API_URL : url.trim();
+        prefs.edit().putString("api_base_url", this.apiBaseUrl).apply();
+    }
+
+    public void persistSession(String token, Models.UserProfile user) {
+        this.authToken = token == null ? "" : token;
+        this.currentUser = user;
+        this.isGuestLocalMode = false;
+        SharedPreferences.Editor ed = prefs.edit().putString("auth_token", this.authToken);
+        if (user != null) ed.putString("cached_user", user.toJson().toString());
+        else ed.remove("cached_user");
+        ed.apply();
+    }
+
+    public void enterGuestLocalMode() {
+        this.isGuestLocalMode = true;
+        if (this.currentUser == null) {
+            Models.UserProfile g = new Models.UserProfile();
+            g.id = "local_guest";
+            g.email = "local@superapp.vn";
+            g.username = "android_guest";
+            g.displayName = "Khách Local-First";
+            g.bio = "Chế độ Local-First SQLite WAL (Android)";
+            g.statusText = "Đang trải nghiệm";
+            g.groupsCount = 3;
+            this.currentUser = g;
+        }
+    }
+
+    public void logout() {
+        this.authToken = "";
+        this.currentUser = null;
+        this.isGuestLocalMode = false;
+        prefs.edit().remove("auth_token").remove("cached_user").apply();
+    }
+
+    // ==================== LOW-LEVEL HTTP ====================
+
+    private JSONObject requestSync(String method, String route, Map<String, String> query, JSONObject body, boolean auth) throws Exception {
+        String base = apiBaseUrl.replaceAll("[/ ]+$", "");
+        String cleanRoute = route.startsWith("/") ? route : "/" + route;
+        StringBuilder sb = new StringBuilder(base).append("/index.php?route=")
+                .append(URLEncoder.encode(cleanRoute, "UTF-8"));
+        if (query != null) {
+            for (Map.Entry<String, String> e : query.entrySet()) {
+                sb.append("&").append(URLEncoder.encode(e.getKey(), "UTF-8"))
+                        .append("=").append(URLEncoder.encode(e.getValue(), "UTF-8"));
+            }
+        }
+        HttpURLConnection conn = (HttpURLConnection) new URL(sb.toString()).openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(20000);
+        conn.setRequestProperty("Accept", "application/json");
+        if (auth && !authToken.isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + authToken);
+        }
+        if (body != null) {
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+        }
+        int code = conn.getResponseCode();
+        InputStream stream = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+        String raw = readStream(stream);
+        conn.disconnect();
+
+        JSONObject json = null;
+        try {
+            json = new JSONObject(raw);
+        } catch (Exception ignored) {}
+
+        if (code >= 200 && code < 300 && json != null && json.optBoolean("ok", true)) {
+            return json;
+        }
+        if (json != null && !json.optString("error", "").isEmpty()) {
+            throw new Exception(json.optString("error"));
+        }
+        throw new Exception("Máy chủ phản hồi lỗi (HTTP " + code + "). Kiểm tra lại " + apiBaseUrl);
+    }
+
+    private static String readStream(InputStream is) {
+        if (is == null) return "";
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void runAsync(Runnable task) {
+        netExec.execute(task);
+    }
+
+    private <T> void ok(Callback<T> cb, T data) {
+        if (cb != null) mainHandler.post(() -> cb.onSuccess(data));
+    }
+
+    private <T> void err(Callback<T> cb, String msg) {
+        if (cb != null) mainHandler.post(() -> cb.onError(msg == null ? "Lỗi kết nối mạng" : msg));
+    }
+
+    // ==================== AUTH & HEALTH ====================
+
+    public void checkHealth(Callback<String> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject j = requestSync("GET", "/health", null, null, false);
+                boolean smtp = j.optBoolean("smtp_ready", false);
+                int users = j.optInt("users", 0);
+                serverHealthLabel = smtp
+                        ? "Online · Gmail OTP Sẵn sàng (" + users + " users)"
+                        : "Online · Chưa bật Gmail OTP (" + users + " users)";
+                ok(cb, serverHealthLabel);
+            } catch (Exception e) {
+                serverHealthLabel = "Chưa kết nối hosting";
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void login(String identifier, String password, Callback<Models.UserProfile> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("identifier", identifier);
+                body.put("password", password);
+                JSONObject j = requestSync("POST", "/auth/login", null, body, false);
+                String tok = j.optString("token", "");
+                Models.UserProfile u = Models.UserProfile.fromJson(j.optJSONObject("user"));
+                if (tok.isEmpty() || u == null) throw new Exception("Phản hồi đăng nhập không hợp lệ.");
+                persistSession(tok, u);
+                ok(cb, u);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void requestRegisterOtp(String email, String username, String displayName, String password, Callback<String> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("email", email);
+                body.put("username", username);
+                body.put("display_name", displayName);
+                body.put("password", password);
+                JSONObject j = requestSync("POST", "/auth/request-otp", null, body, false);
+                ok(cb, j.optString("message", "Đã gửi mã OTP 6 số tới Gmail của bạn!"));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void verifyRegisterOtp(String email, String otp, Callback<Models.UserProfile> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("email", email);
+                body.put("otp", otp);
+                JSONObject j = requestSync("POST", "/auth/verify-otp", null, body, false);
+                String tok = j.optString("token", "");
+                Models.UserProfile u = Models.UserProfile.fromJson(j.optJSONObject("user"));
+                if (tok.isEmpty() || u == null) throw new Exception("Xác thực OTP thất bại.");
+                persistSession(tok, u);
+                ok(cb, u);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void refreshMe(Callback<Models.UserProfile> cb) {
+        if (authToken.isEmpty()) {
+            ok(cb, currentUser);
+            return;
+        }
+        runAsync(() -> {
+            try {
+                JSONObject j = requestSync("GET", "/me", null, null, true);
+                Models.UserProfile u = Models.UserProfile.fromJson(j.optJSONObject("user"));
+                if (u != null) persistSession(authToken, u);
+                ok(cb, u);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void updateProfile(String displayName, String username, String bio, String statusText, Callback<Models.UserProfile> cb) {
+        if (authToken.isEmpty()) {
+            if (currentUser != null) {
+                currentUser.displayName = displayName;
+                currentUser.username = username;
+                currentUser.bio = bio;
+                currentUser.statusText = statusText;
+            }
+            ok(cb, currentUser);
+            return;
+        }
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("display_name", displayName);
+                b.put("username", username);
+                b.put("bio", bio);
+                b.put("status_text", statusText);
+                JSONObject j = requestSync("POST", "/me/profile", null, b, true);
+                Models.UserProfile u = Models.UserProfile.fromJson(j.optJSONObject("user"));
+                if (u != null) persistSession(authToken, u);
+                ok(cb, u);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void uploadAvatarBase64(String base64Jpeg, Callback<Models.UserProfile> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("image_base64", base64Jpeg);
+                JSONObject j = requestSync("POST", "/me/avatar", null, b, true);
+                Models.UserProfile u = Models.UserProfile.fromJson(j.optJSONObject("user"));
+                if (u != null) persistSession(authToken, u);
+                ok(cb, u);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void uploadCoverBase64(String base64Jpeg, Callback<Models.UserProfile> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("image_base64", base64Jpeg);
+                JSONObject j = requestSync("POST", "/me/cover", null, b, true);
+                Models.UserProfile u = Models.UserProfile.fromJson(j.optJSONObject("user"));
+                if (u != null) persistSession(authToken, u);
+                ok(cb, u);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    // ==================== FRIENDS & SEARCH ====================
+
+    public static final class FriendsBundle {
+        public List<Models.PublicUser> friends = new ArrayList<>();
+        public List<Models.PublicUser> incoming = new ArrayList<>();
+        public List<Models.PublicUser> outgoing = new ArrayList<>();
+    }
+
+    public void fetchFriends(Callback<FriendsBundle> cb) {
+        if (authToken.isEmpty()) {
+            ok(cb, new FriendsBundle());
+            return;
+        }
+        runAsync(() -> {
+            try {
+                JSONObject j = requestSync("GET", "/friends", null, null, true);
+                FriendsBundle fb = new FriendsBundle();
+                fb.friends = Models.PublicUser.listFromJson(j.optJSONArray("friends"));
+                fb.incoming = Models.PublicUser.listFromJson(j.optJSONArray("incoming"));
+                fb.outgoing = Models.PublicUser.listFromJson(j.optJSONArray("outgoing"));
+                ok(cb, fb);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void searchUsers(String query, Callback<List<Models.PublicUser>> cb) {
+        if (authToken.isEmpty()) {
+            ok(cb, Collections.emptyList());
+            return;
+        }
+        runAsync(() -> {
+            try {
+                Map<String, String> q = new HashMap<>();
+                q.put("q", query);
+                JSONObject j = requestSync("GET", "/users/search", q, null, true);
+                ok(cb, Models.PublicUser.listFromJson(j.optJSONArray("users")));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void sendFriendRequest(String targetUserId, String username, Callback<String> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("target_user_id", targetUserId == null ? "" : targetUserId);
+                b.put("username", username == null ? "" : username);
+                JSONObject j = requestSync("POST", "/friends/request", null, b, true);
+                ok(cb, j.optString("message", "Đã gửi lời mời kết bạn!"));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void respondFriendRequest(String requesterId, boolean accept, Callback<Boolean> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("requester_id", requesterId);
+                b.put("accept", accept);
+                requestSync("POST", "/friends/respond", null, b, true);
+                ok(cb, true);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    // ==================== CHATS & GROUPS ====================
+
+    public void fetchChats(Callback<List<Models.RemoteChat>> cb) {
+        if (authToken.isEmpty()) {
+            ok(cb, localStore.getLocalRooms());
+            return;
+        }
+        runAsync(() -> {
+            try {
+                JSONObject j = requestSync("GET", "/chats", null, null, true);
+                ok(cb, Models.RemoteChat.listFromJson(j.optJSONArray("chats")));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void openDm(String targetUserId, Callback<String> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("target_user_id", targetUserId);
+                JSONObject j = requestSync("POST", "/chats/dm", null, b, true);
+                ok(cb, j.optString("chat_id", ""));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void createGroup(String name, String description, boolean isVoiceSquad, List<String> members, Callback<String> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("name", name);
+                b.put("description", description);
+                b.put("is_voice_squad", isVoiceSquad);
+                b.put("avatar_symbol", isVoiceSquad ? "gamecontroller.fill" : "person.3.fill");
+                JSONArray arr = new JSONArray();
+                for (String m : members) arr.put(m);
+                b.put("members", arr);
+                JSONObject j = requestSync("POST", "/chats/group", null, b, true);
+                ok(cb, j.optString("chat_id", ""));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void addMemberToGroup(String chatId, String username, Callback<Boolean> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("chat_id", chatId);
+                b.put("username", username);
+                requestSync("POST", "/chats/add-member", null, b, true);
+                ok(cb, true);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void fetchMessages(String chatId, Callback<List<Models.RemoteMessage>> cb) {
+        if (authToken.isEmpty()) {
+            ok(cb, localStore.getLocalMessages(chatId));
+            return;
+        }
+        runAsync(() -> {
+            try {
+                Map<String, String> q = new HashMap<>();
+                q.put("chat_id", chatId);
+                JSONObject j = requestSync("GET", "/chats/messages", q, null, true);
+                ok(cb, Models.RemoteMessage.listFromJson(j.optJSONArray("messages")));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void sendMessage(String chatId, String content, String imageBase64, Callback<Models.RemoteMessage> cb) {
+        if (authToken.isEmpty()) {
+            Models.RemoteMessage m = localStore.addLocalMessage(chatId, "me", "Bạn", content);
+            ok(cb, m);
+            return;
+        }
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("chat_id", chatId);
+                b.put("content", content == null ? "" : content);
+                if (imageBase64 != null && !imageBase64.isEmpty()) {
+                    b.put("image_base64", imageBase64);
+                }
+                JSONObject j = requestSync("POST", "/chats/messages", null, b, true);
+                ok(cb, Models.RemoteMessage.fromJson(j.optJSONObject("message")));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void reactToMessage(String messageId, String emoji, Callback<Boolean> cb) {
+        if (authToken.isEmpty()) return;
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("message_id", messageId);
+                b.put("emoji", emoji);
+                requestSync("POST", "/chats/react", null, b, true);
+                ok(cb, true);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    // ==================== SOCIAL FEED ====================
+
+    public void fetchFeed(Callback<List<Models.FeedPost>> cb) {
+        if (authToken.isEmpty()) {
+            ok(cb, Collections.emptyList());
+            return;
+        }
+        runAsync(() -> {
+            try {
+                JSONObject j = requestSync("GET", "/feed/posts", null, null, true);
+                ok(cb, Models.FeedPost.listFromJson(j.optJSONArray("posts")));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void createPost(String content, String imageBase64, Callback<Boolean> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("content", content);
+                if (imageBase64 != null && !imageBase64.isEmpty()) {
+                    b.put("image_base64", imageBase64);
+                }
+                requestSync("POST", "/feed/posts", null, b, true);
+                ok(cb, true);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void togglePostLike(String postId, Callback<JSONObject> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("post_id", postId);
+                JSONObject j = requestSync("POST", "/feed/like", null, b, true);
+                ok(cb, j);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void fetchPostComments(String postId, Callback<List<Models.PostComment>> cb) {
+        runAsync(() -> {
+            try {
+                Map<String, String> q = new HashMap<>();
+                q.put("post_id", postId);
+                JSONObject j = requestSync("GET", "/feed/comments", q, null, true);
+                ok(cb, Models.PostComment.listFromJson(j.optJSONArray("comments")));
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    public void addPostComment(String postId, String content, Callback<Boolean> cb) {
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("post_id", postId);
+                b.put("content", content);
+                requestSync("POST", "/feed/comment", null, b, true);
+                ok(cb, true);
+            } catch (Exception e) {
+                err(cb, e.getMessage());
+            }
+        });
+    }
+
+    // ==================== CALL SIGNALING (ANDROID <-> IPHONE) ====================
+
+    public void sendCallSignal(String action, String callId, String calleeId, String chatId, boolean isVideo, boolean isGaming) {
+        if (authToken.isEmpty()) return;
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("action", action);
+                b.put("call_id", callId == null ? "" : callId);
+                b.put("callee_id", calleeId == null ? "" : calleeId);
+                b.put("chat_id", chatId == null ? "" : chatId);
+                b.put("is_video", isVideo);
+                b.put("is_gaming_mode", isGaming);
+                requestSync("POST", "/calls/signal", null, b, true);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    public void pollIncomingCall(Callback<Models.IncomingCallSignal> cb) {
+        if (authToken.isEmpty()) return;
+        runAsync(() -> {
+            try {
+                JSONObject j = requestSync("GET", "/calls/poll", null, null, true);
+                Models.IncomingCallSignal sig = Models.IncomingCallSignal.fromJson(j.optJSONObject("incoming_call"));
+                if (sig != null) ok(cb, sig);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    // ==================== TIKTOK SLIDING WINDOW (20 -> +20 -> XOÁ 20, MAX 50) ====================
+
+    private void rememberSeenIds(List<String> ids) {
+        for (String id : ids) {
+            if (!recentSeenTikTokIds.contains(id)) recentSeenTikTokIds.add(id);
+        }
+        while (recentSeenTikTokIds.size() > 200) {
+            recentSeenTikTokIds.remove(0);
+        }
+    }
+
+    public void loadTikTokFeed(String region, Runnable onUpdated) {
+        runAsync(() -> {
+            tikTokFeedRound = 0;
+            recentSeenTikTokIds.clear();
+            List<Models.TikTokVideo> batch = fetchTikTokBatchSync(region, tikTokBatchSize);
+            mainHandler.post(() -> {
+                if (!batch.isEmpty()) {
+                    tiktokVideos.clear();
+                    List<Models.TikTokVideo> first20 = batch.subList(0, Math.min(tikTokBatchSize, batch.size()));
+                    tiktokVideos.addAll(first20);
+                    List<String> ids = new ArrayList<>();
+                    for (Models.TikTokVideo v : first20) ids.add(v.id);
+                    rememberSeenIds(ids);
+                    tiktokSourceLabel = "TikTok VN";
+                    prefetchAround(0, onUpdated);
+                    if (onUpdated != null) onUpdated.run();
+                    // Tự động tải ngầm thêm 20 video kế tiếp để sẵn sàng 40 video mượt mà
+                    appendNextTikTokBatch(region, onUpdated);
+                } else if (tiktokVideos.isEmpty()) {
+                    Models.TikTokVideo demo = new Models.TikTokVideo();
+                    demo.id = "reel_demo_01";
+                    demo.playUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
+                    demo.authorName = "SuperApp VN";
+                    demo.authorUsername = "@superapp.vn";
+                    demo.title = "Video Demo Offline — Bấm nút tải lại khi có mạng!";
+                    demo.musicTitle = "Âm thanh gốc · SuperApp VN";
+                    demo.likesCount = 1280;
+                    tiktokVideos.add(demo);
+                    tiktokSourceLabel = "Offline Demo";
+                    if (onUpdated != null) onUpdated.run();
+                }
+            });
+        });
+    }
+
+    /**
+     * Gọi mỗi khi lướt sang video mới:
+     * 1) Pre-fetch tối đa 3 video kế tiếp vào Cache đĩa (<= 50MB).
+     * 2) Xem hết 20 video đầu (đang ở index >= 21) -> xoá sạch 20 video cũ khỏi RAM & dọn đĩa!
+     * 3) Khi còn <= 30 video hoặc gần cuối (<= 8 video) -> tự tải thêm +20 video mới (trần an toàn 50 video).
+     */
+    public int handleTikTokViewed(String videoId, Runnable onUpdated) {
+        int idx = findVideoIndex(videoId);
+        if (idx < 0) return -1;
+
+        prefetchAround(idx, onUpdated);
+
+        if (idx >= tikTokBatchSize + 1 && tiktokVideos.size() >= tikTokBatchSize + 2) {
+            Set<String> evicted = new HashSet<>();
+            List<String> seenAdd = new ArrayList<>();
+            for (int i = 0; i < tikTokBatchSize; i++) {
+                String id = tiktokVideos.get(0).id;
+                evicted.add(id);
+                seenAdd.add(id);
+                tiktokVideos.remove(0);
+            }
+            rememberSeenIds(seenAdd);
+            localStore.evictVideoIds(evicted);
+            localStore.enforceDiskLimitMb(50);
+            idx = findVideoIndex(videoId);
+            if (onUpdated != null) onUpdated.run();
+        }
+
+        if (idx >= 0 && tiktokVideos.size() < tikTokMaxWindowSize
+                && (tiktokVideos.size() <= tikTokBatchSize + 10 || idx >= tiktokVideos.size() - 8)) {
+            appendNextTikTokBatch("VN", onUpdated);
+        }
+        return idx;
+    }
+
+    public void appendNextTikTokBatch(String region, Runnable onUpdated) {
+        if (isFetchingMoreTikTok) return;
+        int roomLeft = tikTokMaxWindowSize - tiktokVideos.size();
+        if (roomLeft <= 0) return;
+
+        isFetchingMoreTikTok = true;
+        final Set<String> knownSnapshot = new HashSet<>(recentSeenTikTokIds);
+        for (Models.TikTokVideo v : tiktokVideos) knownSnapshot.add(v.id);
+        final int round = ++tikTokFeedRound;
+
+        runAsync(() -> {
+            try {
+                List<Models.TikTokVideo> incoming = fetchTikTokBatchSync(region, tikTokBatchSize);
+                int freshCount = 0;
+                for (Models.TikTokVideo v : incoming) {
+                    if (!knownSnapshot.contains(v.id)) freshCount++;
+                }
+                if (freshCount < Math.min(8, roomLeft)) {
+                    String[] topics = {"vietnam", "hai huoc", "nhac remix", "gaming", "du lich", "am thuc", "cong nghe", "xe do"};
+                    String topic = topics[round % topics.length];
+                    incoming.addAll(fetchDirectTikWmSearchSync(topic, tikTokBatchSize));
+                }
+
+                mainHandler.post(() -> {
+                    int actualRoom = Math.max(0, tikTokMaxWindowSize - tiktokVideos.size());
+                    int target = Math.min(tikTokBatchSize, actualRoom);
+                    if (target <= 0) return;
+
+                    Set<String> seen = new HashSet<>(recentSeenTikTokIds);
+                    for (Models.TikTokVideo v : tiktokVideos) seen.add(v.id);
+
+                    List<Models.TikTokVideo> appended = new ArrayList<>();
+                    for (Models.TikTokVideo v : incoming) {
+                        if (!seen.contains(v.id)) {
+                            seen.add(v.id);
+                            appended.add(v);
+                            if (appended.size() >= target) break;
+                        }
+                    }
+                    if (appended.isEmpty()) {
+                        Set<String> curIds = new HashSet<>();
+                        for (Models.TikTokVideo v : tiktokVideos) curIds.add(v.id);
+                        for (Models.TikTokVideo v : incoming) {
+                            if (!curIds.contains(v.id)) {
+                                curIds.add(v.id);
+                                appended.add(v);
+                                if (appended.size() >= target) break;
+                            }
+                        }
+                    }
+                    if (!appended.isEmpty()) {
+                        tiktokVideos.addAll(appended);
+                        List<String> ids = new ArrayList<>();
+                        for (Models.TikTokVideo v : appended) ids.add(v.id);
+                        rememberSeenIds(ids);
+                        if (onUpdated != null) onUpdated.run();
+                    }
+                });
+            } finally {
+                isFetchingMoreTikTok = false;
+            }
+        });
+    }
+
+    public void searchTikTok(String keyword, Runnable onUpdated) {
+        String trimmed = keyword == null ? "" : keyword.trim();
+        if (trimmed.isEmpty()) {
+            loadTikTokFeed("VN", onUpdated);
+            return;
+        }
+        runAsync(() -> {
+            List<Models.TikTokVideo> found = new ArrayList<>();
+            try {
+                Map<String, String> q = new HashMap<>();
+                q.put("q", trimmed);
+                q.put("count", "20");
+                JSONObject j = requestSync("GET", "/tiktok/search", q, null, false);
+                found = Models.TikTokVideo.listFromJson(j.optJSONArray("videos"));
+            } catch (Exception ignored) {}
+            if (found.isEmpty()) {
+                found = fetchDirectTikWmSearchSync(trimmed, 20);
+            }
+            final List<Models.TikTokVideo> result = found;
+            mainHandler.post(() -> {
+                if (!result.isEmpty()) {
+                    tiktokVideos.clear();
+                    tiktokVideos.addAll(result);
+                    tiktokSourceLabel = "#" + trimmed;
+                    prefetchAround(0, onUpdated);
+                    if (onUpdated != null) onUpdated.run();
+                }
+            });
+        });
+    }
+
+    public void resolveTikTokUrl(String rawUrl, Callback<Models.TikTokVideo> cb) {
+        runAsync(() -> {
+            String clean = rawUrl == null ? "" : rawUrl.trim();
+            Models.TikTokVideo resolved = null;
+            try {
+                JSONObject b = new JSONObject();
+                b.put("url", clean);
+                JSONObject j = requestSync("POST", "/tiktok/resolve", null, b, false);
+                JSONObject vo = j.optJSONObject("video");
+                if (vo != null) resolved = Models.TikTokVideo.fromJson(vo);
+            } catch (Exception ignored) {}
+
+            if (resolved == null) {
+                try {
+                    String api = "https://www.tikwm.com/api/?url=" + URLEncoder.encode(clean, "UTF-8") + "&hd=1";
+                    String raw = httpGetSimple(api);
+                    JSONObject root = new JSONObject(raw);
+                    resolved = Models.TikTokVideo.fromDirectTikWm(root.optJSONObject("data"));
+                } catch (Exception ignored) {}
+            }
+
+            if (resolved != null) {
+                final Models.TikTokVideo vid = resolved;
+                mainHandler.post(() -> {
+                    tiktokVideos.add(0, vid);
+                    tiktokSourceLabel = "TikTok HD";
+                    prefetchAround(0, null);
+                    cb.onSuccess(vid);
+                });
+            } else {
+                err(cb, "Không đọc được link TikTok này. Hãy kiểm tra link công khai!");
+            }
+        });
+    }
+
+    public void fetchTikTokComments(String videoId, Callback<List<Models.TikTokComment>> cb) {
+        runAsync(() -> {
+            try {
+                Map<String, String> q = new HashMap<>();
+                q.put("video_id", videoId);
+                JSONObject j = requestSync("GET", "/tiktok/comments", q, null, false);
+                List<Models.TikTokComment> list = Models.TikTokComment.listFromJson(j.optJSONArray("comments"));
+                if (!list.isEmpty()) {
+                    ok(cb, list);
+                    return;
+                }
+            } catch (Exception ignored) {}
+
+            // Dự phòng gọi trực tiếp TikWM Comments
+            List<Models.TikTokComment> direct = new ArrayList<>();
+            try {
+                String rawId = videoId.replace("tt_", "");
+                String raw = httpGetSimple("https://www.tikwm.com/api/comment/list?url=" + URLEncoder.encode(rawId, "UTF-8") + "&count=25");
+                JSONObject root = new JSONObject(raw);
+                JSONObject data = root.optJSONObject("data");
+                JSONArray arr = data != null ? data.optJSONArray("comments") : null;
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject c = arr.optJSONObject(i);
+                        if (c == null) continue;
+                        String text = c.optString("text", "");
+                        if (text.isEmpty()) continue;
+                        JSONObject u = c.optJSONObject("user");
+                        String av = u != null ? u.optString("avatar", "") : "";
+                        if (av.startsWith("/")) av = "https://www.tikwm.com" + av;
+                        Models.TikTokComment cm = new Models.TikTokComment();
+                        cm.id = "ttc_" + c.optString("id", UUID.randomUUID().toString());
+                        cm.authorName = u != null ? u.optString("nickname", "Người dùng TikTok") : "Người dùng TikTok";
+                        cm.authorUsername = u != null ? u.optString("unique_id", "tiktok") : "tiktok";
+                        cm.authorAvatar = av;
+                        cm.content = text;
+                        cm.likesCount = c.optInt("digg_count", 0);
+                        cm.timestamp = c.optLong("create_time", System.currentTimeMillis() / 1000L);
+                        cm.source = "tiktok";
+                        direct.add(cm);
+                    }
+                }
+            } catch (Exception ignored) {}
+            ok(cb, direct);
+        });
+    }
+
+    public void postTikTokComment(String videoId, String content, Callback<Models.TikTokComment> cb) {
+        String clean = content == null ? "" : content.trim();
+        if (clean.isEmpty()) return;
+        String authorName = currentUser != null ? currentUser.displayName : "Bạn";
+        runAsync(() -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("video_id", videoId);
+                b.put("content", clean);
+                b.put("author_name", authorName);
+                JSONObject j = requestSync("POST", "/tiktok/comments", null, b, !authToken.isEmpty());
+                Models.TikTokComment cm = Models.TikTokComment.fromJson(j.optJSONObject("comment"));
+                ok(cb, cm);
+                return;
+            } catch (Exception ignored) {}
+            Models.TikTokComment local = new Models.TikTokComment();
+            local.id = "local_" + UUID.randomUUID().toString().substring(0, 8);
+            local.authorName = authorName;
+            local.authorUsername = currentUser != null ? currentUser.username : "android_user";
+            local.authorAvatar = currentUser != null ? currentUser.avatarUrl : "";
+            local.content = clean;
+            local.likesCount = 1;
+            local.timestamp = System.currentTimeMillis() / 1000L;
+            local.source = "superapp";
+            ok(cb, local);
+        });
+    }
+
+    private void prefetchAround(int idx, Runnable onStats) {
+        if (tiktokVideos.isEmpty()) return;
+        int start = Math.max(0, idx);
+        int end = Math.min(tiktokVideos.size(), start + 3);
+        localStore.prefetchUpcoming(new ArrayList<>(tiktokVideos.subList(start, end)), onStats);
+    }
+
+    public int findVideoIndex(String videoId) {
+        for (int i = 0; i < tiktokVideos.size(); i++) {
+            if (tiktokVideos.get(i).id.equals(videoId)) return i;
+        }
+        return -1;
+    }
+
+    private List<Models.TikTokVideo> fetchTikTokBatchSync(String region, int count) {
+        try {
+            Map<String, String> q = new HashMap<>();
+            q.put("region", region);
+            q.put("count", String.valueOf(count));
+            JSONObject j = requestSync("GET", "/tiktok/feed", q, null, false);
+            List<Models.TikTokVideo> list = Models.TikTokVideo.listFromJson(j.optJSONArray("videos"));
+            if (!list.isEmpty()) return list;
+        } catch (Exception ignored) {}
+        return fetchDirectTikWmFeedSync(region, count);
+    }
+
+    private List<Models.TikTokVideo> fetchDirectTikWmFeedSync(String region, int count) {
+        List<Models.TikTokVideo> out = new ArrayList<>();
+        try {
+            String raw = httpGetSimple("https://www.tikwm.com/api/feed/list?region=" + region + "&count=" + count);
+            JSONObject root = new JSONObject(raw);
+            JSONArray arr = root.optJSONArray("data");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    Models.TikTokVideo v = Models.TikTokVideo.fromDirectTikWm(arr.optJSONObject(i));
+                    if (v != null) out.add(v);
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private List<Models.TikTokVideo> fetchDirectTikWmSearchSync(String keyword, int count) {
+        List<Models.TikTokVideo> out = new ArrayList<>();
+        try {
+            String raw = httpGetSimple("https://www.tikwm.com/api/feed/search?keywords="
+                    + URLEncoder.encode(keyword, "UTF-8") + "&count=" + count);
+            JSONObject root = new JSONObject(raw);
+            JSONObject data = root.optJSONObject("data");
+            JSONArray arr = data != null ? data.optJSONArray("videos") : null;
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    Models.TikTokVideo v = Models.TikTokVideo.fromDirectTikWm(arr.optJSONObject(i));
+                    if (v != null) out.add(v);
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private String httpGetSimple(String urlStr) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(15000);
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) SuperAppVN/2.2.0");
+        try {
+            return readStream(conn.getInputStream());
+        } finally {
+            conn.disconnect();
+        }
+    }
+}
