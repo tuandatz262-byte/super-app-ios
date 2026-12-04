@@ -2,6 +2,7 @@ import SwiftUI
 
 struct UserProfile: Codable, Equatable {
     let id: String
+    var phone: String
     let email: String
     var username: String
     var displayName: String
@@ -14,7 +15,7 @@ struct UserProfile: Codable, Equatable {
     var postsCount: Int
 
     enum CodingKeys: String, CodingKey {
-        case id, email, username, bio
+        case id, phone, email, username, bio
         case displayName = "display_name"
         case avatarUrl = "avatar_url"
         case coverUrl = "cover_url"
@@ -22,6 +23,57 @@ struct UserProfile: Codable, Equatable {
         case friendsCount = "friends_count"
         case groupsCount = "groups_count"
         case postsCount = "posts_count"
+    }
+
+    init(
+        id: String,
+        phone: String = "",
+        email: String = "",
+        username: String,
+        displayName: String,
+        avatarUrl: String = "",
+        coverUrl: String = "",
+        bio: String = "",
+        statusText: String = "",
+        friendsCount: Int = 0,
+        groupsCount: Int = 0,
+        postsCount: Int = 0
+    ) {
+        self.id = id
+        self.phone = phone
+        self.email = email
+        self.username = username
+        self.displayName = displayName
+        self.avatarUrl = avatarUrl
+        self.coverUrl = coverUrl
+        self.bio = bio
+        self.statusText = statusText
+        self.friendsCount = friendsCount
+        self.groupsCount = groupsCount
+        self.postsCount = postsCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        email = (try? c.decode(String.self, forKey: .email)) ?? ""
+        let rawPhone = (try? c.decode(String.self, forKey: .phone)) ?? ""
+        if !rawPhone.isEmpty {
+            phone = rawPhone
+        } else if email.hasSuffix("@phone.superapp.vn") {
+            phone = email.replacingOccurrences(of: "@phone.superapp.vn", with: "")
+        } else {
+            phone = ""
+        }
+        username = (try? c.decode(String.self, forKey: .username)) ?? ""
+        displayName = (try? c.decode(String.self, forKey: .displayName)) ?? username
+        avatarUrl = (try? c.decode(String.self, forKey: .avatarUrl)) ?? ""
+        coverUrl = (try? c.decode(String.self, forKey: .coverUrl)) ?? ""
+        bio = (try? c.decode(String.self, forKey: .bio)) ?? ""
+        statusText = (try? c.decode(String.self, forKey: .statusText)) ?? ""
+        friendsCount = (try? c.decode(Int.self, forKey: .friendsCount)) ?? 0
+        groupsCount = (try? c.decode(Int.self, forKey: .groupsCount)) ?? 0
+        postsCount = (try? c.decode(Int.self, forKey: .postsCount)) ?? 0
     }
 }
 

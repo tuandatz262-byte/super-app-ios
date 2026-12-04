@@ -128,63 +128,86 @@ struct SettingsAndCoreView: View {
                     }
                     .padding(.horizontal, 14)
 
-                    // 4. Lõi Rust Core, Hosting API & Bộ nhớ đệm Video TikTok
+                    // 4. Lõi Rust Core v2.3.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("LÕI RUST CORE · HOSTING · BỘ ĐỆM ĐĨA")
+                        Text("LÕI RUST CORE v2.3 · HIỆU NĂNG & BẢO MẬT")
                             .font(.caption.bold())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 4)
 
+                        let telemetry = getEngineTelemetry()
                         VStack(spacing: 12) {
                             HStack {
-                                Label("Hosting API", systemImage: "server.rack")
+                                Label("Kết nối Cloud", systemImage: "checkmark.shield.fill")
                                     .font(.subheadline)
                                 Spacer()
                                 Text(session.serverHealthLabel)
-                                    .font(.caption2)
+                                    .font(.caption2.bold())
                                     .foregroundColor(.green)
                                     .lineLimit(1)
                             }
-                            TextField("https://nexusaivn.site/superapp-api", text: $session.apiBaseURL)
-                                .font(.caption)
-                                .textInputAutocapitalization(.never)
-                                .disableAutocorrection(true)
-                                .padding(9)
-                                .background(Color(.tertiarySystemBackground))
-                                .cornerRadius(10)
 
                             Divider()
 
                             HStack {
-                                Label("Cơ sở dữ liệu", systemImage: "cylinder.split.1x2")
+                                Label("Động cơ Rust", systemImage: "cpu.fill")
                                     .font(.subheadline)
                                 Spacer()
-                                Text("SQLite WAL (<1ms)")
+                                Text(telemetry.engineVersion)
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(.orange)
+                                    .lineLimit(1)
+                            }
+
+                            HStack {
+                                Label("SQLite WAL (<1ms)", systemImage: "cylinder.split.1x2")
+                                    .font(.subheadline)
+                                Spacer()
+                                Text("\(telemetry.dbSizeKb) KB · \(telemetry.totalLocalMessages) tin")
                                     .font(.system(.caption, design: .monospaced))
                                     .foregroundColor(.green)
                             }
 
                             HStack {
-                                Label("Bộ đệm Video TikTok", systemImage: "internaldrive.fill")
+                                Label("Bộ đệm Video LRU", systemImage: "internaldrive.fill")
                                     .font(.subheadline)
                                 Spacer()
-                                Text("\(bridge.cacheFileCount) video · \(bridge.formattedCacheMB)")
+                                Text("\(bridge.cacheFileCount) video · \(bridge.formattedCacheMB) / 50 MB")
                                     .font(.caption.monospacedDigit())
                                     .foregroundColor(.orange)
                             }
 
-                            Button(role: .destructive) {
-                                let freed = bridge.purgeVideoCache()
-                                let mb = Double(freed) / (1024.0 * 1024.0)
-                                cacheNotice = String(format: "Đã giải phóng %.2f MB bộ nhớ đệm Rust.", mb)
-                            } label: {
-                                Label("Xoá sạch bộ nhớ đệm Video LRU", systemImage: "trash")
-                                    .font(.subheadline.bold())
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
-                                    .background(Color.red.opacity(0.14))
-                                    .foregroundColor(.red)
-                                    .cornerRadius(10)
+                            HStack(spacing: 8) {
+                                Button {
+                                    let sample = "SuperApp-VN-E2E-OK"
+                                    let sealed = encryptLocalNote(plain: sample, key: "ios_key")
+                                    let opened = decryptLocalNote(cipherHex: sealed, key: "ios_key")
+                                    cacheNotice = (opened == sample)
+                                        ? "✓ Két mã hoá Rust E2E hoạt động chuẩn (\(sealed.prefix(14))...)"
+                                        : "Lỗi kiểm thử mã hoá Rust"
+                                } label: {
+                                    Label("Test Rust E2E", systemImage: "lock.shield.fill")
+                                        .font(.caption.bold())
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(Color.green.opacity(0.16))
+                                        .foregroundColor(.green)
+                                        .cornerRadius(10)
+                                }
+
+                                Button(role: .destructive) {
+                                    let freed = bridge.purgeVideoCache()
+                                    let mb = Double(freed) / (1024.0 * 1024.0)
+                                    cacheNotice = String(format: "Đã giải phóng %.2f MB bộ nhớ đệm Rust.", mb)
+                                } label: {
+                                    Label("Dọn Cache 50MB", systemImage: "trash")
+                                        .font(.caption.bold())
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(Color.red.opacity(0.14))
+                                        .foregroundColor(.red)
+                                        .cornerRadius(10)
+                                }
                             }
 
                             if !cacheNotice.isEmpty {
@@ -212,7 +235,7 @@ struct SettingsAndCoreView: View {
                     } label: {
                         HStack {
                             Image(systemName: session.authToken.isEmpty ? "person.badge.key.fill" : "rectangle.portrait.and.arrow.right")
-                            Text(session.authToken.isEmpty ? "Đăng nhập / Tạo tài khoản Gmail OTP" : "Đăng xuất tài khoản")
+                            Text(session.authToken.isEmpty ? "Đăng nhập / Tạo tài khoản bằng SĐT" : "Đăng xuất tài khoản")
                                 .font(.subheadline.bold())
                         }
                         .frame(maxWidth: .infinity)
@@ -354,9 +377,9 @@ struct SettingsAndCoreView: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
 
-                if let email = user?.email, !email.isEmpty {
-                    Text(email)
-                        .font(.caption2)
+                if let phone = user?.phone, !phone.isEmpty {
+                    Text("📱 \(phone)")
+                        .font(.caption2.bold())
                         .foregroundColor(.secondary)
                 }
 
@@ -413,7 +436,7 @@ struct SettingsAndCoreView: View {
 
     private func uploadImage(_ img: UIImage, isAvatar: Bool) {
         isUploadingImage = true
-        profileNotice = isAvatar ? "Đang tải ảnh đại diện lên hosting..." : "Đang tải ảnh bìa lên hosting..."
+        profileNotice = isAvatar ? "Đang tải ảnh đại diện lên SuperApp Cloud..." : "Đang tải ảnh bìa lên SuperApp Cloud..."
         Task {
             do {
                 if isAvatar {

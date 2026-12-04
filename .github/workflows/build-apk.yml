@@ -1,4 +1,4 @@
-name: Build Signed Android APK (SuperApp VN)
+name: Build Signed Android APK (Rust Core JNI + Native Android)
 
 on:
   workflow_dispatch:
@@ -15,41 +15,57 @@ concurrency:
 
 jobs:
   build-android-apk:
-    name: Build Signed Android APK (Ubuntu)
+    name: Build Signed Android APK with Rust Core (Ubuntu)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: 1. Checkout mã nguồn
         uses: actions/checkout@v4
 
-      - name: 2. Cài đặt JDK 21
+      - name: 2. Cài đặt JDK 21 & Rust Android Targets
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: 3. Đóng gói & Ký số SuperApp-VN-Android-v2.2.0.apk
+      - name: 3. Cài đặt Rust Toolchain cho Android arm64-v8a
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: 4. Biên dịch lõi Rust Core thành libsuper_app_core.so (arm64-v8a)
+        working-directory: ./rust-core
+        run: |
+          NDK_BIN="$(ls -d "${ANDROID_NDK_LATEST_HOME:-$ANDROID_HOME/ndk/*}"/toolchains/llvm/prebuilt/linux-x86_64/bin | sort -V | tail -n 1)"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          cargo build --release --lib --target aarch64-linux-android
+          mkdir -p ../android-app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libsuper_app_core.so ../android-app/src/main/jniLibs/arm64-v8a/
+
+      - name: 5. Đóng gói & Ký số SuperApp-VN-Android-v2.3.0.apk
         run: |
           chmod +x android-app/build-apk.sh
           ./android-app/build-apk.sh
 
-      - name: 4. Tải file APK lên GitHub Artifacts
+      - name: 6. Tải file APK lên GitHub Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SuperApp-VN-Android-APK
-          path: build/SuperApp-VN-Android-v2.2.0.apk
+          name: SuperApp-VN-Android-APK-v2.3.0
+          path: build/SuperApp-VN-Android-v2.3.0.apk
           retention-days: 30
 
-      - name: 5. Đính kèm APK vào GitHub Release v2.2.0
+      - name: 7. Đính kèm APK vào GitHub Release v2.3.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.2.0"
+          TAG="v2.3.0"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/SuperApp-VN-Android-v2.2.0.apk --clobber -R "${{ github.repository }}"
+            gh release upload "$TAG" build/SuperApp-VN-Android-v2.3.0.apk --clobber -R "${{ github.repository }}"
           else
-            gh release create "$TAG" build/SuperApp-VN-Android-v2.2.0.apk \
+            gh release create "$TAG" build/SuperApp-VN-Android-v2.3.0.apk \
               -R "${{ github.repository }}" \
-              --title "SuperApp VN v2.2.0 — Android APK + iOS Anti-Crash & Fullscreen TikTok 20/50" \
-              --notes "Bản v2.2.0 đồng bộ 100% giữa Android và iPhone qua https://nexusaivn.site/superapp-api/."
+              --title "SuperApp VN v2.3.0 — Rust Core v2.3 + Android APK + iOS IPA" \
+              --notes "Bản dựng v2.3.0 đồng bộ 100% Android & iPhone, lõi Rust Core mạnh mẽ, đăng ký nhanh SĐT không cần OTP."
           fi

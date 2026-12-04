@@ -21,6 +21,7 @@ public final class Models {
 
     public static final class UserProfile {
         public String id = "";
+        public String phone = "";
         public String email = "";
         public String username = "";
         public String displayName = "";
@@ -37,6 +38,14 @@ public final class Models {
             UserProfile u = new UserProfile();
             u.id = o.optString("id", "");
             u.email = o.optString("email", "");
+            String p = o.optString("phone", "");
+            if (!p.isEmpty()) {
+                u.phone = p;
+            } else if (u.email.endsWith("@phone.superapp.vn")) {
+                u.phone = u.email.replace("@phone.superapp.vn", "");
+            } else {
+                u.phone = "";
+            }
             u.username = o.optString("username", "");
             u.displayName = o.optString("display_name", u.username);
             u.avatarUrl = o.optString("avatar_url", "");
@@ -53,6 +62,7 @@ public final class Models {
             JSONObject o = new JSONObject();
             try {
                 o.put("id", id);
+                o.put("phone", phone);
                 o.put("email", email);
                 o.put("username", username);
                 o.put("display_name", displayName);

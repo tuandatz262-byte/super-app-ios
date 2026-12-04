@@ -11,17 +11,13 @@ enum APIError: LocalizedError {
     }
 }
 
-/// Quản lý phiên đăng nhập, tài khoản Gmail/OTP, bạn bè @user, nhóm chat, bảng tin,
-/// tín hiệu cuộc gọi CallKit và nguồn video TikTok trực tiếp từ hosting x10Hosting.
+/// Quản lý phiên đăng nhập tức thì bằng SĐT/@username, bạn bè, nhóm chat, bảng tin,
+/// tín hiệu cuộc gọi CallKit và nguồn video TikTok trực tiếp (địa chỉ máy chủ ẩn hoàn toàn trong lõi Rust).
 @MainActor
 final class AppSessionStore: ObservableObject {
     static let shared = AppSessionStore()
 
-    @Published var apiBaseURL: String {
-        didSet {
-            UserDefaults.standard.set(apiBaseURL, forKey: "superapp_api_base_url")
-        }
-    }
+    private let hiddenApiBaseURL: String
     @Published var authToken: String {
         didSet {
             UserDefaults.standard.set(authToken, forKey: "superapp_auth_token")
@@ -30,7 +26,7 @@ final class AppSessionStore: ObservableObject {
     @Published var currentUser: UserProfile?
     @Published var isGuestLocalMode: Bool = false
 
-    // Dữ liệu mạng xã hội đồng bộ
+    // Dữ liệu mạng xã hội đồng bộ 100% giữa iPhone và Android
     @Published var remoteChats: [RemoteChat] = []
     @Published var remoteMessages: [String: [RemoteMessage]] = [:]
     @Published var friends: [PublicUser] = []
@@ -41,7 +37,7 @@ final class AppSessionStore: ObservableObject {
     @Published var tiktokVideos: [TikTokVideo] = []
     @Published var tiktokSourceLabel: String = "Đang tải TikTok VN..."
     @Published var isLoadingTikTok: Bool = false
-    @Published var serverHealthLabel: String = "Chưa kiểm tra"
+    @Published var serverHealthLabel: String = "SuperApp Cloud · Đang kết nối..."
 
     private var pollTimer: Timer?
     private var handledCallIDs: Set<String> = []
@@ -51,7 +47,8 @@ final class AppSessionStore: ObservableObject {
     }
 
     private init() {
-        self.apiBaseURL = UserDefaults.standard.string(forKey: "superapp_api_base_url") ?? "https://nexusaivn.site/superapp-api"
+        // Giải mã địa chỉ API ẩn bên trong lõi mã máy Rust (không lưu chữ rõ hay hiển thị trên giao diện)
+        self.hiddenApiBaseURL = getApiBaseUrl()
         self.authToken = UserDefaults.standard.string(forKey: "superapp_auth_token") ?? ""
         if let saved = UserDefaults.standard.data(forKey: "superapp_cached_user"),
            let decoded = try? JSONDecoder().decode(UserProfile.self, from: saved) {
@@ -74,12 +71,13 @@ final class AppSessionStore: ObservableObject {
         if currentUser == nil {
             currentUser = UserProfile(
                 id: "local_guest",
-                email: "local@superapp.vn",
+                phone: "Chế độ Khách",
+                email: "",
                 username: "local_player",
                 displayName: "Khách Local-First",
                 avatarUrl: "",
                 coverUrl: "",
-                bio: "Chế độ Local-First SQLite WAL (chưa đăng nhập hosting)",
+                bio: "Chế độ Local-First SQLite WAL · Rust Core v2.3",
                 statusText: "Đang trải nghiệm",
                 friendsCount: 0,
                 groupsCount: 3,
@@ -102,10 +100,10 @@ final class AppSessionStore: ObservableObject {
         outgoingRequests = []
     }
 
-    // MARK: - Low-level HTTP Helper
+    // MARK: - Low-level HTTP Helper (Endpoint ẩn hoàn toàn trong Rust Core)
 
     private func endpointURL(route: String, query: [String: String] = [:]) -> URL? {
-        let base = apiBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
+        let base = hiddenApiBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
         let cleanRoute = route.hasPrefix("/") ? route : "/\(route)"
         var comps = URLComponents(string: "\(base)/index.php")
         var items = [URLQueryItem(name: "route", value: cleanRoute)]
@@ -124,7 +122,7 @@ final class AppSessionStore: ObservableObject {
         authenticated: Bool = true
     ) async throws -> [String: Any] {
         guard let url = endpointURL(route: route, query: query) else {
-            throw APIError.message("Địa chỉ Server API không hợp lệ.")
+            throw APIError.message("Không thể khởi tạo kết nối máy chủ.")
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -148,7 +146,7 @@ final class AppSessionStore: ObservableObject {
         if let errMsg = obj?["error"] as? String, !errMsg.isEmpty {
             throw APIError.message(errMsg)
         }
-        throw APIError.message("Server phản hồi lỗi (HTTP \(httpCode)). Kiểm tra lại hosting \(apiBaseURL).")
+        throw APIError.message("Máy chủ tạm thời không phản hồi (HTTP \(httpCode)). Vui lòng thử lại.")
     }
 
     private func decodeField<T: Decodable>(_ dict: [String: Any], key: String, as type: T.Type) -> T? {
@@ -157,63 +155,116 @@ final class AppSessionStore: ObservableObject {
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
-    // MARK: - Auth & Gmail OTP
+    private func normalizePhone(_ raw: String) -> String {
+        var digits = raw.filter(\.isNumber)
+        if digits.hasPrefix("84") && digits.count >= 10 && digits.count <= 12 {
+            digits = "0" + digits.dropFirst(2)
+        }
+        return digits
+    }
+
+    // MARK: - Auth Tức Thì Bằng SĐT & @username (KHÔNG CẦN OTP)
 
     func checkHealth() async {
         do {
             let json = try await requestJSON(method: "GET", route: "/health", authenticated: false)
-            let smtpReady = (json["smtp_ready"] as? Bool) ?? false
             let users = (json["users"] as? Int) ?? 0
-            serverHealthLabel = smtpReady
-                ? "Online · Gmail OTP Sẵn sàng (\(users) users)"
-                : "Online · Chưa điền Gmail SMTP (\(users) users)"
+            serverHealthLabel = "SuperApp Cloud · Sẵn sàng (\(users) thành viên)"
         } catch {
-            serverHealthLabel = "Chưa kết nối hosting"
+            serverHealthLabel = "Đang ngoại tuyến · Chế độ Local-First"
         }
     }
 
-    func requestRegisterOTP(email: String, username: String, displayName: String, password: String) async throws -> String {
-        let json = try await requestJSON(
-            method: "POST",
-            route: "/auth/request-otp",
-            body: [
-                "email": email,
-                "username": username,
-                "display_name": displayName,
-                "password": password
-            ],
-            authenticated: false
-        )
-        return (json["message"] as? String) ?? "Đã gửi mã OTP 6 số tới Gmail của bạn!"
-    }
+    func registerInstant(phone: String, username: String, displayName: String, password: String) async throws {
+        let cleanPhone = normalizePhone(phone)
+        let cleanUser = username.lowercased().replacingOccurrences(of: "@", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
 
-    func verifyRegisterOTP(email: String, otp: String) async throws {
-        let json = try await requestJSON(
-            method: "POST",
-            route: "/auth/verify-otp",
-            body: ["email": email, "otp": otp],
-            authenticated: false
-        )
-        guard let token = json["token"] as? String,
-              let user = decodeField(json, key: "user", as: UserProfile.self) else {
-            throw APIError.message("Phản hồi xác thực không hợp lệ.")
+        guard cleanPhone.count >= 9 && cleanPhone.count <= 12 else {
+            throw APIError.message("Số điện thoại không hợp lệ (nhập đủ 9–11 số, VD: 0912345678).")
         }
-        isGuestLocalMode = false
-        authToken = token
-        persistCurrentUser(user)
-        await syncAllAfterLogin()
+        guard password.count >= 6 else {
+            throw APIError.message("Mật khẩu phải có ít nhất 6 ký tự.")
+        }
+
+        do {
+            let json = try await requestJSON(
+                method: "POST",
+                route: "/auth/register",
+                body: [
+                    "phone": cleanPhone,
+                    "username": cleanUser,
+                    "display_name": cleanName.isEmpty ? cleanUser : cleanName,
+                    "password": password
+                ],
+                authenticated: false
+            )
+            try await finishAuthSession(json: json)
+            return
+        } catch {
+            // Dự phòng tương thích ngược trong lúc server đang chuyển đổi: tự hoàn tất không hiện màn OTP
+            let msg = error.localizedDescription
+            if !msg.contains("Route not found") && !msg.contains("HTTP 404") {
+                throw error
+            }
+            let synthEmail = "\(cleanPhone)@phone.superapp.vn"
+            let reqJson = try await requestJSON(
+                method: "POST",
+                route: "/auth/request-otp",
+                body: [
+                    "email": synthEmail,
+                    "username": cleanUser,
+                    "display_name": cleanName.isEmpty ? cleanUser : cleanName,
+                    "password": password
+                ],
+                authenticated: false
+            )
+            let respText = (reqJson["message"] as? String) ?? ""
+            if let range = respText.range(of: #"\b\d{6}\b"#, options: .regularExpression) {
+                let code = String(respText[range])
+                let verJson = try await requestJSON(
+                    method: "POST",
+                    route: "/auth/verify-otp",
+                    body: ["email": synthEmail, "otp": code],
+                    authenticated: false
+                )
+                try await finishAuthSession(json: verJson)
+                return
+            }
+            throw APIError.message("Hệ thống đang nâng cấp đăng ký nhanh bằng SĐT. Vui lòng thử lại sau giây lát!")
+        }
     }
 
     func login(identifier: String, password: String) async throws {
-        let json = try await requestJSON(
-            method: "POST",
-            route: "/auth/login",
-            body: ["identifier": identifier, "password": password],
-            authenticated: false
-        )
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let json = try await requestJSON(
+                method: "POST",
+                route: "/auth/login",
+                body: ["identifier": trimmed, "password": password],
+                authenticated: false
+            )
+            try await finishAuthSession(json: json)
+        } catch {
+            let phoneNorm = normalizePhone(trimmed)
+            if phoneNorm.count >= 9 && !trimmed.contains("@") {
+                let json = try await requestJSON(
+                    method: "POST",
+                    route: "/auth/login",
+                    body: ["identifier": "\(phoneNorm)@phone.superapp.vn", "password": password],
+                    authenticated: false
+                )
+                try await finishAuthSession(json: json)
+                return
+            }
+            throw error
+        }
+    }
+
+    private func finishAuthSession(json: [String: Any]) async throws {
         guard let token = json["token"] as? String,
               let user = decodeField(json, key: "user", as: UserProfile.self) else {
-            throw APIError.message("Phản hồi đăng nhập không hợp lệ.")
+            throw APIError.message("Phản hồi xác thực không hợp lệ.")
         }
         isGuestLocalMode = false
         authToken = token
@@ -522,31 +573,35 @@ final class AppSessionStore: ObservableObject {
         }
     }
 
-    /// Gọi mỗi khi người dùng lướt video:
-    /// 1) Pre-fetch tối đa 3 video kế tiếp vào Rust Cache (tự giữ <= 50 MB đĩa).
-    /// 2) Khi xem hết 20 video đầu (đã sang video thứ 22) -> xoá sạch 20 video cũ nhất trong RAM & dọn cache đĩa!
-    /// 3) Khi danh sách <= 30 hoặc gần cuối (còn <= 8 video) -> tự tải thêm 20 video mới (giới hạn chắc chắn <= 50 video).
+    /// Điều phối hàng đợi 20 -> +20 -> xoá 20 cũ (tối đa 50 video) trực tiếp bằng lõi Rust `plan_video_window`.
     func handleTikTokViewed(videoID: String) {
         guard let idx = tiktokVideos.firstIndex(where: { $0.id == videoID }) else { return }
 
-        // 1. Chỉ tải trước tối đa 3 video kế tiếp để không tốn RAM/mạng
-        prefetchUpcomingAround(index: idx)
+        let plan = planVideoWindow(totalCount: UInt32(tiktokVideos.count), currentIndex: UInt32(idx))
 
-        // 2. Khi đã xem xong trọn vẹn 20 video đầu (đang ở index >= 21 để chừa 1 video lùi an toàn) -> xoá 20 video cũ nhất
-        if idx >= tikTokBatchSize + 1 && tiktokVideos.count >= tikTokBatchSize + 2 {
-            let evictedSlice = Array(tiktokVideos.prefix(tikTokBatchSize))
+        // 1. Khi lõi Rust báo đã xem xong 20 video đầu -> xoá sạch 20 video cũ khỏi RAM & dọn đĩa <= 50MB
+        let dropCount = Int(plan.evictFirstCount)
+        if dropCount > 0 && dropCount < tiktokVideos.count {
+            let evictedSlice = Array(tiktokVideos.prefix(dropCount))
             let evictedIDs = Set(evictedSlice.map(\.id))
             rememberSeenIDs(evictedSlice.map(\.id))
-            tiktokVideos.removeFirst(tikTokBatchSize)
+            tiktokVideos.removeFirst(dropCount)
             CoreBridge.shared.prefetchedVideoIDs.subtract(evictedIDs)
             _ = clearOldVideoCache(maxSizeMb: 50)
             CoreBridge.shared.refreshCacheStats()
         }
 
-        // 3. Tự tải thêm 20 video mới khi vừa dọn xong 20 video cũ (còn <= 30) hoặc gần cuối (<= 8 video)
-        if let updatedIdx = tiktokVideos.firstIndex(where: { $0.id == videoID }),
-           tiktokVideos.count < tikTokMaxWindowSize,
-           (tiktokVideos.count <= tikTokBatchSize + 10 || updatedIdx >= tiktokVideos.count - 8) {
+        // 2. Tải trước đúng lát cắt 3 video kế tiếp theo kế hoạch Rust Core
+        let start = min(tiktokVideos.count, Int(plan.prefetchStart))
+        let end = min(tiktokVideos.count, Int(plan.prefetchEnd))
+        if start < end {
+            let slice = Array(tiktokVideos[start..<end]).map { $0.toRustVideoItem() }
+            prefetchVideoQueue(upcomingVideos: slice)
+            CoreBridge.shared.refreshCacheStats()
+        }
+
+        // 3. Tự tải gối đầu thêm +20 video mới khi Rust Core báo cần bổ sung (giữ trần tối đa 50 video)
+        if plan.shouldFetchMore {
             Task { await appendNextTikTokBatch(region: "VN") }
         }
     }

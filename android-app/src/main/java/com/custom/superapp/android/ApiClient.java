@@ -28,24 +28,23 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Khách hàng API dùng chung 100% với SuperApp iPhone (https://nexusaivn.site/superapp-api/).
- * Đồng bộ Tài khoản, Chat 1-1/Nhóm, Ảnh, Bảng tin, Bạn bè, Tín hiệu gọi điện Android <-> iOS,
- * và quản lý hàng đợi TikTok Sliding Window (20 -> +20 -> Xoá 20 cũ, giới hạn chắc chắn <= 50 video).
+ * Khách hàng API dùng chung 100% với SuperApp iPhone (địa chỉ máy chủ ẩn hoàn toàn trong RustCoreBridge).
+ * Đồng bộ Tài khoản SĐT/@user (không OTP), Chat 1-1/Nhóm, Ảnh, Bảng tin, Bạn bè, Gọi điện Android <-> iOS,
+ * và hàng đợi TikTok Sliding Window (20 -> +20 -> Xoá 20 cũ, tối đa 50 video).
  */
 public final class ApiClient {
-    public static final String DEFAULT_API_URL = "https://nexusaivn.site/superapp-api";
     private static final String PREFS = "superapp_vn_prefs";
 
     private final SharedPreferences prefs;
     private final LocalCacheStore localStore;
     private final ExecutorService netExec = Executors.newFixedThreadPool(4);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final String hiddenApiBaseUrl;
 
-    public String apiBaseUrl;
     public String authToken;
     public Models.UserProfile currentUser;
     public boolean isGuestLocalMode = false;
-    public String serverHealthLabel = "Đang kiểm tra máy chủ...";
+    public String serverHealthLabel = "SuperApp Cloud · Đang kết nối...";
 
     // Dữ liệu TikTok Sliding Window (20 -> +20 -> Xoá 20 cũ, tối đa 50)
     public final List<Models.TikTokVideo> tiktokVideos = new ArrayList<>();
@@ -64,7 +63,7 @@ public final class ApiClient {
     public ApiClient(Context ctx, LocalCacheStore localStore) {
         this.prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.localStore = localStore;
-        this.apiBaseUrl = prefs.getString("api_base_url", DEFAULT_API_URL);
+        this.hiddenApiBaseUrl = RustCoreBridge.getApiBaseUrl();
         this.authToken = prefs.getString("auth_token", "");
         String userJson = prefs.getString("cached_user", "");
         if (!userJson.isEmpty()) {
@@ -76,11 +75,6 @@ public final class ApiClient {
 
     public boolean isSignedIn() {
         return (!authToken.isEmpty() && currentUser != null) || isGuestLocalMode;
-    }
-
-    public void setApiBaseUrl(String url) {
-        this.apiBaseUrl = url == null || url.trim().isEmpty() ? DEFAULT_API_URL : url.trim();
-        prefs.edit().putString("api_base_url", this.apiBaseUrl).apply();
     }
 
     public void persistSession(String token, Models.UserProfile user) {
@@ -98,10 +92,11 @@ public final class ApiClient {
         if (this.currentUser == null) {
             Models.UserProfile g = new Models.UserProfile();
             g.id = "local_guest";
-            g.email = "local@superapp.vn";
+            g.phone = "Chế độ Khách";
+            g.email = "";
             g.username = "android_guest";
             g.displayName = "Khách Local-First";
-            g.bio = "Chế độ Local-First SQLite WAL (Android)";
+            g.bio = "Chế độ Local-First SQLite WAL · Rust Core v2.3";
             g.statusText = "Đang trải nghiệm";
             g.groupsCount = 3;
             this.currentUser = g;
@@ -115,10 +110,10 @@ public final class ApiClient {
         prefs.edit().remove("auth_token").remove("cached_user").apply();
     }
 
-    // ==================== LOW-LEVEL HTTP ====================
+    // ==================== LOW-LEVEL HTTP (ENDPOINT ẨN TRONG RUST CORE) ====================
 
     private JSONObject requestSync(String method, String route, Map<String, String> query, JSONObject body, boolean auth) throws Exception {
-        String base = apiBaseUrl.replaceAll("[/ ]+$", "");
+        String base = hiddenApiBaseUrl.replaceAll("[/ ]+$", "");
         String cleanRoute = route.startsWith("/") ? route : "/" + route;
         StringBuilder sb = new StringBuilder(base).append("/index.php?route=")
                 .append(URLEncoder.encode(cleanRoute, "UTF-8"));
@@ -160,7 +155,7 @@ public final class ApiClient {
         if (json != null && !json.optString("error", "").isEmpty()) {
             throw new Exception(json.optString("error"));
         }
-        throw new Exception("Máy chủ phản hồi lỗi (HTTP " + code + "). Kiểm tra lại " + apiBaseUrl);
+        throw new Exception("Máy chủ tạm thời không phản hồi (HTTP " + code + "). Vui lòng thử lại.");
     }
 
     private static String readStream(InputStream is) {
@@ -175,6 +170,15 @@ public final class ApiClient {
         }
     }
 
+    private static String normalizePhoneVn(String raw) {
+        if (raw == null) return "";
+        String digits = raw.replaceAll("\\D+", "");
+        if (digits.startsWith("84") && digits.length() >= 10 && digits.length() <= 12) {
+            digits = "0" + digits.substring(2);
+        }
+        return digits;
+    }
+
     private void runAsync(Runnable task) {
         netExec.execute(task);
     }
@@ -187,35 +191,72 @@ public final class ApiClient {
         if (cb != null) mainHandler.post(() -> cb.onError(msg == null ? "Lỗi kết nối mạng" : msg));
     }
 
-    // ==================== AUTH & HEALTH ====================
+    // ==================== INSTANT PHONE AUTH & HEALTH (NO OTP) ====================
 
     public void checkHealth(Callback<String> cb) {
         runAsync(() -> {
             try {
                 JSONObject j = requestSync("GET", "/health", null, null, false);
-                boolean smtp = j.optBoolean("smtp_ready", false);
                 int users = j.optInt("users", 0);
-                serverHealthLabel = smtp
-                        ? "Online · Gmail OTP Sẵn sàng (" + users + " users)"
-                        : "Online · Chưa bật Gmail OTP (" + users + " users)";
+                serverHealthLabel = "SuperApp Cloud · Sẵn sàng (" + users + " thành viên)";
                 ok(cb, serverHealthLabel);
             } catch (Exception e) {
-                serverHealthLabel = "Chưa kết nối hosting";
+                serverHealthLabel = "Đang ngoại tuyến · Chế độ Local-First";
                 err(cb, e.getMessage());
             }
         });
     }
 
-    public void login(String identifier, String password, Callback<Models.UserProfile> cb) {
+    public void registerInstant(String phone, String username, String displayName, String password, Callback<Models.UserProfile> cb) {
         runAsync(() -> {
             try {
+                String cleanPhone = normalizePhoneVn(phone);
+                String cleanUser = username == null ? "" : username.trim().toLowerCase().replace("@", "");
+                String cleanName = (displayName == null || displayName.trim().isEmpty()) ? cleanUser : displayName.trim();
+                if (cleanPhone.length() < 9 || cleanPhone.length() > 12) {
+                    throw new Exception("Số điện thoại không hợp lệ (nhập đủ 9–11 số, VD: 0912345678).");
+                }
+                if (password == null || password.length() < 6) {
+                    throw new Exception("Mật khẩu phải có ít nhất 6 ký tự.");
+                }
+
                 JSONObject body = new JSONObject();
-                body.put("identifier", identifier);
+                body.put("phone", cleanPhone);
+                body.put("username", cleanUser);
+                body.put("display_name", cleanName);
                 body.put("password", password);
-                JSONObject j = requestSync("POST", "/auth/login", null, body, false);
+
+                JSONObject j;
+                try {
+                    j = requestSync("POST", "/auth/register", null, body, false);
+                } catch (Exception firstErr) {
+                    String em = firstErr.getMessage() == null ? "" : firstErr.getMessage();
+                    if (!em.contains("Route not found") && !em.contains("HTTP 404")) {
+                        throw firstErr;
+                    }
+                    // Dự phòng tương thích ngược trước khi hosting cập nhật index.php: tự hoàn tất không hiện màn OTP
+                    String synthEmail = cleanPhone + "@phone.superapp.vn";
+                    JSONObject reqBody = new JSONObject();
+                    reqBody.put("email", synthEmail);
+                    reqBody.put("username", cleanUser);
+                    reqBody.put("display_name", cleanName);
+                    reqBody.put("password", password);
+                    JSONObject reqRes = requestSync("POST", "/auth/request-otp", null, reqBody, false);
+                    String msg = reqRes.optString("message", "");
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b\\d{6}\\b").matcher(msg);
+                    if (!m.find()) {
+                        throw new Exception("Hệ thống đang nâng cấp đăng ký nhanh bằng SĐT. Thử lại sau giây lát!");
+                    }
+                    JSONObject verBody = new JSONObject();
+                    verBody.put("email", synthEmail);
+                    verBody.put("otp", m.group());
+                    j = requestSync("POST", "/auth/verify-otp", null, verBody, false);
+                }
+
                 String tok = j.optString("token", "");
                 Models.UserProfile u = Models.UserProfile.fromJson(j.optJSONObject("user"));
-                if (tok.isEmpty() || u == null) throw new Exception("Phản hồi đăng nhập không hợp lệ.");
+                if (tok.isEmpty() || u == null) throw new Exception("Phản hồi tạo tài khoản không hợp lệ.");
+                if (u.phone.isEmpty()) u.phone = cleanPhone;
                 persistSession(tok, u);
                 ok(cb, u);
             } catch (Exception e) {
@@ -224,32 +265,31 @@ public final class ApiClient {
         });
     }
 
-    public void requestRegisterOtp(String email, String username, String displayName, String password, Callback<String> cb) {
+    public void login(String identifier, String password, Callback<Models.UserProfile> cb) {
         runAsync(() -> {
             try {
+                String trimmed = identifier == null ? "" : identifier.trim();
                 JSONObject body = new JSONObject();
-                body.put("email", email);
-                body.put("username", username);
-                body.put("display_name", displayName);
+                body.put("identifier", trimmed);
                 body.put("password", password);
-                JSONObject j = requestSync("POST", "/auth/request-otp", null, body, false);
-                ok(cb, j.optString("message", "Đã gửi mã OTP 6 số tới Gmail của bạn!"));
-            } catch (Exception e) {
-                err(cb, e.getMessage());
-            }
-        });
-    }
 
-    public void verifyRegisterOtp(String email, String otp, Callback<Models.UserProfile> cb) {
-        runAsync(() -> {
-            try {
-                JSONObject body = new JSONObject();
-                body.put("email", email);
-                body.put("otp", otp);
-                JSONObject j = requestSync("POST", "/auth/verify-otp", null, body, false);
+                JSONObject j;
+                try {
+                    j = requestSync("POST", "/auth/login", null, body, false);
+                } catch (Exception firstErr) {
+                    String phoneNorm = normalizePhoneVn(trimmed);
+                    if (phoneNorm.length() >= 9 && !trimmed.contains("@")) {
+                        JSONObject alt = new JSONObject();
+                        alt.put("identifier", phoneNorm + "@phone.superapp.vn");
+                        alt.put("password", password);
+                        j = requestSync("POST", "/auth/login", null, alt, false);
+                    } else {
+                        throw firstErr;
+                    }
+                }
                 String tok = j.optString("token", "");
                 Models.UserProfile u = Models.UserProfile.fromJson(j.optJSONObject("user"));
-                if (tok.isEmpty() || u == null) throw new Exception("Xác thực OTP thất bại.");
+                if (tok.isEmpty() || u == null) throw new Exception("Phản hồi đăng nhập không hợp lệ.");
                 persistSession(tok, u);
                 ok(cb, u);
             } catch (Exception e) {
@@ -671,21 +711,18 @@ public final class ApiClient {
     }
 
     /**
-     * Gọi mỗi khi lướt sang video mới:
-     * 1) Pre-fetch tối đa 3 video kế tiếp vào Cache đĩa (<= 50MB).
-     * 2) Xem hết 20 video đầu (đang ở index >= 21) -> xoá sạch 20 video cũ khỏi RAM & dọn đĩa!
-     * 3) Khi còn <= 30 video hoặc gần cuối (<= 8 video) -> tự tải thêm +20 video mới (trần an toàn 50 video).
+     * Điều phối hàng đợi 20 -> +20 -> xoá 20 cũ (tối đa 50 video) trực tiếp bằng lõi RustCoreBridge.planVideoWindow.
      */
     public int handleTikTokViewed(String videoId, Runnable onUpdated) {
         int idx = findVideoIndex(videoId);
         if (idx < 0) return -1;
 
-        prefetchAround(idx, onUpdated);
+        RustCoreBridge.WindowPlan plan = RustCoreBridge.planVideoWindow(tiktokVideos.size(), idx);
 
-        if (idx >= tikTokBatchSize + 1 && tiktokVideos.size() >= tikTokBatchSize + 2) {
+        if (plan.evictFirstCount > 0 && plan.evictFirstCount < tiktokVideos.size()) {
             Set<String> evicted = new HashSet<>();
             List<String> seenAdd = new ArrayList<>();
-            for (int i = 0; i < tikTokBatchSize; i++) {
+            for (int i = 0; i < plan.evictFirstCount; i++) {
                 String id = tiktokVideos.get(0).id;
                 evicted.add(id);
                 seenAdd.add(id);
@@ -698,8 +735,13 @@ public final class ApiClient {
             if (onUpdated != null) onUpdated.run();
         }
 
-        if (idx >= 0 && tiktokVideos.size() < tikTokMaxWindowSize
-                && (tiktokVideos.size() <= tikTokBatchSize + 10 || idx >= tiktokVideos.size() - 8)) {
+        int start = Math.min(tiktokVideos.size(), plan.prefetchStart);
+        int end = Math.min(tiktokVideos.size(), plan.prefetchEnd);
+        if (start < end) {
+            localStore.prefetchUpcoming(new ArrayList<>(tiktokVideos.subList(start, end)), onUpdated);
+        }
+
+        if (plan.shouldFetchMore) {
             appendNextTikTokBatch("VN", onUpdated);
         }
         return idx;

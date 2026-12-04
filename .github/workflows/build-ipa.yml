@@ -111,16 +111,16 @@ jobs:
           path: build/SuperApp-Unsigned.ipa
           retention-days: 30
 
-      - name: 11. Phát hành link tải trực tiếp .IPA lên GitHub Release v2.2.0
+      - name: 11. Phát hành link tải trực tiếp .IPA lên GitHub Release v2.3.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.2.0"
+          TAG="v2.3.0"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" build/SuperApp-Unsigned.ipa --clobber -R "${{ github.repository }}"
           else
             gh release create "$TAG" build/SuperApp-Unsigned.ipa \
               -R "${{ github.repository }}" \
-              --title "SuperApp iOS v2.2.0 — Anti-Crash OOM Fix + Fullscreen Native TikTok + Sliding Window 20/50" \
-              --notes "Bản dựng v2.2.0: Sửa dứt điểm lỗi văng app (chỉ giữ 1 AVPlayer hoạt động + giải phóng GPU ngay khi vuốt), thay bằng UIPageViewController cuộn dọc tràn 100% 4 cạnh không lệch mép, và cơ chế xem 20 -> tải thêm 20 -> tự xoá 20 cũ giữ tối đa 50 video & <= 50MB đĩa."
+              --title "SuperApp VN v2.3.0 — Rust Core v2.3 + Android/iOS Sync + Instant Phone Auth (No OTP)" \
+              --notes "Bản dựng v2.3.0: Lõi Rust Core nâng cấp (két ẩn API Endpoint, mã hoá E2E FNV-1a, bộ lập kế hoạch TikTok 20/+20/50, Telemetry thời gian thực), bỏ hoàn toàn Gmail OTP thay bằng đăng ký nhanh SĐT + Tên, đồng bộ 100% giữa iPhone và Android."
           fi

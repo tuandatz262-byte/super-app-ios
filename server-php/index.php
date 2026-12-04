@@ -11,8 +11,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit;
 }
 
-require_once __DIR__ . '/mailer.php';
-
 $cfgPath = __DIR__ . '/config.php';
 $cfg = file_exists($cfgPath)
     ? require $cfgPath
@@ -48,29 +46,18 @@ try {
     if ($method === 'GET' && ($route === '/' || $route === '/health')) {
         $usersCount = (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
         $groupsCount = (int)$db->query('SELECT COUNT(*) FROM chats WHERE is_group = 1')->fetchColumn();
-        $hasRealMail = !empty($cfg['BREVO_API_KEY']) || !empty($cfg['RESEND_API_KEY']) || !empty($cfg['GMAIL_SCRIPT_URL']) || (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS']));
-        $useHostingMail = !empty($cfg['USE_HOSTING_MAIL']);
-        $smtpReady = $hasRealMail || $useHostingMail;
         respond(200, [
             'ok' => true,
-            'service' => 'SuperApp VN Backend v2.1 (PHP 8 + SQLite WAL)',
-            'smtp_ready' => $smtpReady,
-            'real_gmail_ready' => $hasRealMail,
-            'mail_mode' => !empty($cfg['GMAIL_SCRIPT_URL']) ? 'gmail-https-relay' : (!empty($cfg['BREVO_API_KEY']) ? 'brevo-https-443' : (!empty($cfg['RESEND_API_KEY']) ? 'resend-https-443' : ((!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) ? 'smtp' : 'dev-fallback'))),
-            'from_email' => (string)($cfg['FROM_EMAIL'] ?? 'noreply@nexusaivn.site'),
-            'dev_otp_fallback' => !empty($cfg['DEV_OTP_FALLBACK']),
+            'service' => 'SuperApp VN Cloud v2.3 (Rust Core + SQLite WAL)',
+            'auth_mode' => 'instant-phone',
             'users' => $usersCount,
             'groups' => $groupsCount,
             'server_time' => time(),
         ]);
     }
 
-    if ($method === 'POST' && $route === '/auth/request-otp') {
-        handle_request_otp($db, $cfg, $body);
-    }
-
-    if ($method === 'POST' && $route === '/auth/verify-otp') {
-        handle_verify_otp($db, $cfg, $body);
+    if ($method === 'POST' && $route === '/auth/register') {
+        handle_instant_register($db, $cfg, $body);
     }
 
     if ($method === 'POST' && $route === '/auth/login') {
@@ -82,12 +69,10 @@ try {
     // ========================================================================
     if ($method === 'GET' && $route === '/admin/status') {
         $adminHash = get_setting($db, 'admin_password_hash');
-        $hasRealMail = !empty($cfg['BREVO_API_KEY']) || !empty($cfg['RESEND_API_KEY']) || !empty($cfg['GMAIL_SCRIPT_URL']) || (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS']));
-        $smtpReady = $hasRealMail || !empty($cfg['USE_HOSTING_MAIL']);
         respond(200, [
             'ok' => true,
             'initialized' => $adminHash !== '',
-            'smtp_ready' => $smtpReady,
+            'auth_mode' => 'instant-phone',
             'users' => (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn(),
             'groups' => (int)$db->query('SELECT COUNT(*) FROM chats WHERE is_group = 1')->fetchColumn(),
             'messages' => (int)$db->query('SELECT COUNT(*) FROM messages')->fetchColumn(),
@@ -128,17 +113,6 @@ try {
         }
         if ($method === 'POST' && $route === '/admin/settings') {
             handle_admin_save_settings($db, $cfg, $cfgPath, $body);
-        }
-        if ($method === 'POST' && $route === '/admin/test-email') {
-            $to = trim((string)($body['to_email'] ?? $cfg['SMTP_USER'] ?? ''));
-            if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
-                respond(400, ['ok' => false, 'error' => 'Nhập địa chỉ Gmail hợp lệ để gửi thử OTP.']);
-            }
-            $res = superapp_send_otp_email($cfg, $to, 'Quản trị viên SuperApp', (string)random_int(100000, 999999));
-            if ($res['ok']) {
-                respond(200, ['ok' => true, 'message' => "Đã gửi email OTP thử nghiệm tới {$to} qua " . ($res['transport'] ?? 'SMTP') . '!']);
-            }
-            respond(400, ['ok' => false, 'error' => $res['error'] ?? 'Gửi email thất bại.']);
         }
         if ($method === 'POST' && $route === '/admin/users/delete') {
             $uid = trim((string)($body['user_id'] ?? ''));
@@ -320,6 +294,7 @@ function init_db(PDO $db): void {
 
         CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
+            phone TEXT NOT NULL DEFAULT '',
             email TEXT UNIQUE NOT NULL,
             username TEXT UNIQUE NOT NULL,
             display_name TEXT NOT NULL,
@@ -330,16 +305,6 @@ function init_db(PDO $db): void {
             status_text TEXT NOT NULL DEFAULT 'Đang rảnh',
             last_seen INTEGER NOT NULL,
             created_at INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS pending_otps (
-            email TEXT PRIMARY KEY,
-            username TEXT NOT NULL,
-            display_name TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            otp_code TEXT NOT NULL,
-            expires_at INTEGER NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS friendships (
@@ -428,25 +393,39 @@ function init_db(PDO $db): void {
         );
     ");
 
+    // Di trú an toàn cột phone cho cơ sở dữ liệu cũ trên hosting mà không mất dữ liệu
+    $cols = $db->query('PRAGMA table_info(users)')->fetchAll();
+    $hasPhoneCol = false;
+    foreach ($cols as $col) {
+        if (($col['name'] ?? '') === 'phone') {
+            $hasPhoneCol = true;
+            break;
+        }
+    }
+    if (!$hasPhoneCol) {
+        $db->exec("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
+    }
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone)');
+
     $botCount = (int)$db->query("SELECT COUNT(*) FROM users WHERE id = 'user_superbot'")->fetchColumn();
     if ($botCount === 0) {
         $now = time();
-        $stmt = $db->prepare('INSERT OR IGNORE INTO users (id, email, username, display_name, password_hash, bio, status_text, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-        $stmt->execute(['user_superbot', 'bot@nexusaivn.site', 'superapp_vn', 'SuperApp Official', password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT), 'Trợ lý cộng đồng SuperApp · Rust Core + SwiftUI', 'Luôn trực tuyến', $now, $now]);
-        $stmt->execute(['user_squad_host', 'squad@nexusaivn.site', 'minh_carry', 'Minh Carry 5v5', password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT), 'Chuyên leo rank Liên Quân / PUBG · Gaming Voice 20kbps', 'Đang leo Rank 🎮', $now, $now]);
+        $stmt = $db->prepare('INSERT OR IGNORE INTO users (id, phone, email, username, display_name, password_hash, bio, status_text, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        $stmt->execute(['user_superbot', '0900000001', 'bot@superapp.vn', 'superapp_vn', 'SuperApp Official', password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT), 'Trợ lý cộng đồng SuperApp VN · Rust Core v2.3', 'Luôn trực tuyến', $now, $now]);
+        $stmt->execute(['user_squad_host', '0900000002', 'squad@superapp.vn', 'minh_carry', 'Minh Carry 5v5', password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT), 'Chuyên leo rank Liên Quân / PUBG · Gaming Voice 20kbps', 'Đang leo Rank 🎮', $now, $now]);
 
         $db->prepare('INSERT OR IGNORE INTO chats (id, name, description, avatar_symbol, is_group, is_voice_squad, creator_id, created_at) VALUES (?, ?, ?, ?, 1, 1, ?, ?)')
-            ->execute(['squad-global', 'Squad Leo Rank 5v5 (Cộng đồng)', 'Phòng Gaming Voice chống lag + kết bạn giao lưu', 'gamecontroller.fill', 'user_squad_host', $now]);
+            ->execute(['squad-global', 'Squad Leo Rank 5v5 (Cộng đồng)', 'Phòng Gaming Voice chống lag Android & iPhone', 'gamecontroller.fill', 'user_squad_host', $now]);
         $db->prepare('INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
             ->execute(['squad-global', 'user_squad_host', 'admin', $now]);
         $db->prepare('INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
             ->execute(['squad-global', 'user_superbot', 'member', $now]);
 
         $db->prepare('INSERT OR IGNORE INTO messages (id, chat_id, sender_id, content, created_at) VALUES (?, ?, ?, ?, ?)')
-            ->execute(['welcome-msg-1', 'squad-global', 'user_squad_host', 'Chào mừng anh em vào Squad Leo Rank! Bấm nút Game Voice góc trên để gọi CallKit không lag nhé 🎮', $now - 120]);
+            ->execute(['welcome-msg-1', 'squad-global', 'user_squad_host', 'Chào mừng anh em vào Squad Leo Rank! Dùng chung Android & iPhone gọi Voice 20kbps cực mượt 🎮', $now - 120]);
 
         $db->prepare('INSERT OR IGNORE INTO posts (id, author_id, content, created_at) VALUES (?, ?, ?, ?)')
-            ->execute(['post-welcome-1', 'user_superbot', 'Chào mừng đến với SuperApp VN v2.1! Chat tốc độ cao, Gaming Voice CallKit thật, Bảng tin, Tìm bạn @username và Video TikTok có bình luận + bộ đệm Rust 0ms 🚀🔥', $now - 300]);
+            ->execute(['post-welcome-1', 'user_superbot', 'Chào mừng đến với SuperApp VN v2.3! Đồng bộ 100% Android + iPhone, lõi Rust Core mạnh mẽ, tạo tài khoản ngay bằng SĐT không cần OTP 🚀🔥', $now - 300]);
     }
 }
 
@@ -462,13 +441,22 @@ function set_setting(PDO $db, string $key, string $val): void {
         ->execute([$key, $val]);
 }
 
+function normalize_phone_vn(string $raw): string {
+    $digits = preg_replace('/\D+/', '', trim($raw));
+    if ($digits === null) return '';
+    if (str_starts_with($digits, '84') && strlen($digits) >= 10 && strlen($digits) <= 12) {
+        $digits = '0' . substr($digits, 2);
+    }
+    return $digits;
+}
+
 // ============================================================================
 // ADMIN HANDLERS
 // ============================================================================
 
 function handle_admin_dashboard(PDO $db, array $cfg): void {
     $cutoff = time() - 300;
-    $users = $db->query('SELECT id, email, username, display_name, avatar_url, bio, status_text, last_seen, created_at FROM users ORDER BY created_at DESC LIMIT 100')->fetchAll();
+    $users = $db->query('SELECT id, phone, email, username, display_name, avatar_url, bio, status_text, last_seen, created_at FROM users ORDER BY created_at DESC LIMIT 100')->fetchAll();
     $groups = $db->query('
         SELECT c.id, c.name, c.description, c.is_voice_squad, c.created_at,
                (SELECT COUNT(*) FROM chat_members cm WHERE cm.chat_id = c.id) AS member_count,
@@ -484,7 +472,6 @@ function handle_admin_dashboard(PDO $db, array $cfg): void {
     $onlineCnt = (int)$db->query("SELECT COUNT(*) FROM users WHERE last_seen >= {$cutoff}")->fetchColumn();
     $msgCnt = (int)$db->query('SELECT COUNT(*) FROM messages')->fetchColumn();
     $ttCmtCnt = (int)$db->query('SELECT COUNT(*) FROM tiktok_comments')->fetchColumn();
-    $pendingOtps = $db->query('SELECT email, username, otp_code, expires_at FROM pending_otps ORDER BY expires_at DESC LIMIT 20')->fetchAll();
 
     respond(200, [
         'ok' => true,
@@ -496,21 +483,6 @@ function handle_admin_dashboard(PDO $db, array $cfg): void {
             'posts' => count($posts),
             'tiktok_comments' => $ttCmtCnt,
         ],
-        'config' => [
-            'use_hosting_mail' => !empty($cfg['USE_HOSTING_MAIL']),
-            'from_email' => (string)($cfg['FROM_EMAIL'] ?? 'noreply@nexusaivn.site'),
-            'smtp_host' => (string)($cfg['SMTP_HOST'] ?? 'smtp.gmail.com'),
-            'smtp_user' => (string)($cfg['SMTP_USER'] ?? ''),
-            'smtp_has_pass' => !empty($cfg['SMTP_PASS']),
-            'smtp_from_name' => (string)($cfg['SMTP_FROM_NAME'] ?? 'SuperApp VN'),
-            'gmail_script_url' => (string)($cfg['GMAIL_SCRIPT_URL'] ?? ''),
-            'gmail_script_key' => (string)($cfg['GMAIL_SCRIPT_KEY'] ?? 'SUPERAPP_GMAIL_RELAY_KEY'),
-            'has_brevo_key' => !empty($cfg['BREVO_API_KEY']),
-            'has_resend_key' => !empty($cfg['RESEND_API_KEY']),
-            'dev_otp_fallback' => !empty($cfg['DEV_OTP_FALLBACK']),
-            'public_base_url' => (string)($cfg['PUBLIC_BASE_URL'] ?? 'https://nexusaivn.site/superapp-api'),
-        ],
-        'pending_otps' => $pendingOtps,
         'users' => $users,
         'groups' => $groups,
         'posts' => $posts,
@@ -521,77 +493,38 @@ function handle_admin_save_settings(PDO $db, array $cfg, string $cfgPath, array 
     $newCfg = $cfg;
     if (empty($newCfg['APP_SECRET']) || str_contains((string)$newCfg['APP_SECRET'], 'CHANGE_ME')) {
         $newCfg['APP_SECRET'] = bin2hex(random_bytes(32));
-    }
-    if (array_key_exists('use_hosting_mail', $body)) {
-        $newCfg['USE_HOSTING_MAIL'] = !empty($body['use_hosting_mail']);
-    }
-    if (!empty($body['from_email'])) {
-        $newCfg['FROM_EMAIL'] = trim((string)$body['from_email']);
-    }
-    if (!empty($body['smtp_host'])) {
-        $newCfg['SMTP_HOST'] = trim((string)$body['smtp_host']);
-    } else {
-        $newCfg['SMTP_HOST'] = (string)($newCfg['SMTP_HOST'] ?? 'smtp.gmail.com');
-    }
-    if (array_key_exists('smtp_user', $body)) {
-        $newCfg['SMTP_USER'] = trim((string)$body['smtp_user']);
-    }
-    if (!empty($body['smtp_pass'])) {
-        $newCfg['SMTP_PASS'] = preg_replace('/\s+/', '', (string)$body['smtp_pass']);
-    }
-    if (array_key_exists('smtp_from_name', $body) && trim((string)$body['smtp_from_name']) !== '') {
-        $newCfg['SMTP_FROM_NAME'] = trim((string)$body['smtp_from_name']);
-    }
-    if (array_key_exists('gmail_script_url', $body)) {
-        $newCfg['GMAIL_SCRIPT_URL'] = trim((string)$body['gmail_script_url']);
-    }
-    if (array_key_exists('gmail_script_key', $body)) {
-        $newCfg['GMAIL_SCRIPT_KEY'] = trim((string)$body['gmail_script_key']);
-    }
-    if (!empty($body['brevo_api_key'])) {
-        $newCfg['BREVO_API_KEY'] = trim((string)$body['brevo_api_key']);
-    }
-    if (!empty($body['resend_api_key'])) {
-        $newCfg['RESEND_API_KEY'] = trim((string)$body['resend_api_key']);
-    }
-    if (array_key_exists('dev_otp_fallback', $body)) {
-        $newCfg['DEV_OTP_FALLBACK'] = !empty($body['dev_otp_fallback']);
-    }
-    if (!empty($body['public_base_url'])) {
-        $newCfg['PUBLIC_BASE_URL'] = rtrim(trim((string)$body['public_base_url']), '/');
-    }
-
-    $phpCode = "<?php\nreturn " . var_export($newCfg, true) . ";\n";
-    if (@file_put_contents($cfgPath, $phpCode) === false) {
-        respond(500, ['ok' => false, 'error' => 'Không ghi được config.php trên hosting (kiểm tra quyền ghi thư mục superapp-api).']);
+        $phpCode = "<?php\nreturn " . var_export($newCfg, true) . ";\n";
+        @file_put_contents($cfgPath, $phpCode);
     }
 
     if (!empty($body['new_admin_password'])) {
         $np = (string)$body['new_admin_password'];
-        if (strlen($np) >= 6) {
-            set_setting($db, 'admin_password_hash', password_hash($np, PASSWORD_BCRYPT));
+        if (strlen($np) < 6) {
+            respond(400, ['ok' => false, 'error' => 'Mật khẩu quản trị mới phải dài ít nhất 6 ký tự.']);
         }
+        set_setting($db, 'admin_password_hash', password_hash($np, PASSWORD_BCRYPT));
+        respond(200, ['ok' => true, 'message' => 'Đã cập nhật mật khẩu Quản trị viên thành công!']);
     }
 
-    respond(200, ['ok' => true, 'message' => 'Đã lưu cấu hình Gmail OTP & Hosting thành công!']);
+    respond(200, ['ok' => true, 'message' => 'Đã lưu cấu hình hệ thống!']);
 }
 
 // ============================================================================
-// AUTH & GMAIL OTP HANDLERS
+// INSTANT PHONE AUTH HANDLERS (NO OTP REQUIRED)
 // ============================================================================
 
-function handle_request_otp(PDO $db, array $cfg, array $body): void {
-    $email = strtolower(trim((string)($body['email'] ?? '')));
+function handle_instant_register(PDO $db, array $cfg, array $body): void {
+    $phone = normalize_phone_vn((string)($body['phone'] ?? ''));
     $rawUser = strtolower(trim((string)($body['username'] ?? '')));
     $username = ltrim($rawUser, '@');
     $displayName = trim((string)($body['display_name'] ?? ''));
     $password = (string)($body['password'] ?? '');
 
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        respond(400, ['ok' => false, 'error' => 'Địa chỉ Gmail không hợp lệ.']);
+    if (strlen($phone) < 9 || strlen($phone) > 12) {
+        respond(400, ['ok' => false, 'error' => 'Số điện thoại không hợp lệ (nhập đủ 9–11 chữ số, VD: 0912345678).']);
     }
     if (!preg_match('/^[a-z0-9_.]{3,24}$/', $username)) {
-        respond(400, ['ok' => false, 'error' => 'Username @ phải dài 3-24 ký tự (chữ thường, số, dấu _ hoặc .).']);
+        respond(400, ['ok' => false, 'error' => 'Username @ phải dài 3–24 ký tự (chữ thường, số, dấu _ hoặc .).']);
     }
     if (mb_strlen($displayName) < 2) {
         $displayName = $username;
@@ -600,10 +533,11 @@ function handle_request_otp(PDO $db, array $cfg, array $body): void {
         respond(400, ['ok' => false, 'error' => 'Mật khẩu phải có ít nhất 6 ký tự.']);
     }
 
-    $chkEmail = $db->prepare('SELECT id FROM users WHERE email = ?');
-    $chkEmail->execute([$email]);
-    if ($chkEmail->fetch()) {
-        respond(409, ['ok' => false, 'error' => 'Gmail này đã được đăng ký. Hãy chuyển sang tab Đăng nhập!']);
+    $chkPhone = $db->prepare('SELECT id FROM users WHERE phone = ? OR email = ?');
+    $synthEmail = $phone . '@phone.superapp.vn';
+    $chkPhone->execute([$phone, $synthEmail]);
+    if ($chkPhone->fetch()) {
+        respond(409, ['ok' => false, 'error' => 'Số điện thoại này đã được đăng ký. Hãy chuyển sang tab Đăng nhập!']);
     }
 
     $chkUser = $db->prepare('SELECT id FROM users WHERE username = ?');
@@ -612,93 +546,14 @@ function handle_request_otp(PDO $db, array $cfg, array $body): void {
         respond(409, ['ok' => false, 'error' => "Username @{$username} đã có người dùng. Hãy chọn tên khác!"]);
     }
 
-    $otp = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $expiresAt = time() + 300;
-    $passwordHash = password_hash($password, PASSWORD_BCRYPT);
-
-    $mailResult = superapp_send_otp_email($cfg, $email, $displayName, $otp);
-    $devFallback = !empty($cfg['DEV_OTP_FALLBACK']);
-
-    if (!$mailResult['ok'] && !$devFallback) {
-        respond(503, [
-            'ok' => false,
-            'error' => $mailResult['error'] ?? 'Không gửi được email OTP. Hãy cấu hình Gmail SMTP tại trang quản trị nexusaivn.site!',
-        ]);
-    }
-
-    $stmt = $db->prepare('
-        INSERT INTO pending_otps (email, username, display_name, password_hash, otp_code, expires_at, attempts)
-        VALUES (?, ?, ?, ?, ?, ?, 0)
-        ON CONFLICT(email) DO UPDATE SET
-            username = excluded.username,
-            display_name = excluded.display_name,
-            password_hash = excluded.password_hash,
-            otp_code = excluded.otp_code,
-            expires_at = excluded.expires_at,
-            attempts = 0
-    ');
-    $stmt->execute([$email, $username, $displayName, $passwordHash, $otp, $expiresAt]);
-
-    if ($mailResult['ok']) {
-        respond(200, [
-            'ok' => true,
-            'message' => "Đã gửi mã OTP 6 số đến {$email}. Kiểm tra cả hộp thư Spam nếu chưa thấy!",
-            'transport' => $mailResult['transport'] ?? 'smtp',
-            'expires_in' => 300,
-        ]);
-    } else {
-        // Khi chưa điền Gmail SMTP trên trang quản trị và đang bật DEV_OTP_FALLBACK -> cho phép xác thực ngay
-        respond(200, [
-            'ok' => true,
-            'message' => "Chưa cấu hình Gmail SMTP trên web quản trị nexusaivn.site -> Mã OTP tạm thời của bạn là: {$otp}",
-            'transport' => 'dev-fallback',
-            'expires_in' => 300,
-        ]);
-    }
-}
-
-function handle_verify_otp(PDO $db, array $cfg, array $body): void {
-    $email = strtolower(trim((string)($body['email'] ?? '')));
-    $otp = preg_replace('/\D+/', '', (string)($body['otp'] ?? ''));
-
-    if ($email === '' || strlen($otp) !== 6) {
-        respond(400, ['ok' => false, 'error' => 'Vui lòng nhập đủ 6 chữ số mã OTP.']);
-    }
-
-    $stmt = $db->prepare('SELECT * FROM pending_otps WHERE email = ?');
-    $stmt->execute([$email]);
-    $row = $stmt->fetch();
-    if (!$row) {
-        respond(404, ['ok' => false, 'error' => 'Không tìm thấy yêu cầu OTP cho Gmail này. Hãy bấm gửi lại mã!']);
-    }
-    if ((int)$row['expires_at'] < time()) {
-        $db->prepare('DELETE FROM pending_otps WHERE email = ?')->execute([$email]);
-        respond(410, ['ok' => false, 'error' => 'Mã OTP đã hết hạn (quá 5 phút). Vui lòng gửi lại mã mới!']);
-    }
-    if ((int)$row['attempts'] >= 5) {
-        $db->prepare('DELETE FROM pending_otps WHERE email = ?')->execute([$email]);
-        respond(429, ['ok' => false, 'error' => 'Nhập sai quá 5 lần. Vui lòng yêu cầu mã OTP mới!']);
-    }
-    if (!hash_equals((string)$row['otp_code'], $otp)) {
-        $db->prepare('UPDATE pending_otps SET attempts = attempts + 1 WHERE email = ?')->execute([$email]);
-        respond(401, ['ok' => false, 'error' => 'Mã OTP không chính xác. Vui lòng kiểm tra lại!']);
-    }
-
-    $chkUser = $db->prepare('SELECT id FROM users WHERE username = ?');
-    $chkUser->execute([$row['username']]);
-    if ($chkUser->fetch()) {
-        respond(409, ['ok' => false, 'error' => "Username @{$row['username']} vừa được người khác đăng ký."]);
-    }
-
     $userId = 'u_' . bin2hex(random_bytes(8));
     $now = time();
+    $passwordHash = password_hash($password, PASSWORD_BCRYPT);
 
     $db->prepare('
-        INSERT INTO users (id, email, username, display_name, password_hash, last_seen, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    ')->execute([$userId, $row['email'], $row['username'], $row['display_name'], $row['password_hash'], $now, $now]);
-
-    $db->prepare('DELETE FROM pending_otps WHERE email = ?')->execute([$email]);
+        INSERT INTO users (id, phone, email, username, display_name, password_hash, last_seen, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ')->execute([$userId, $phone, $synthEmail, $username, $displayName, $passwordHash, $now, $now]);
 
     $db->prepare('INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
         ->execute(['squad-global', $userId, 'member', $now]);
@@ -717,20 +572,22 @@ function handle_verify_otp(PDO $db, array $cfg, array $body): void {
 }
 
 function handle_login(PDO $db, array $cfg, array $body): void {
-    $identifier = strtolower(trim((string)($body['identifier'] ?? $body['email'] ?? '')));
+    $rawId = trim((string)($body['identifier'] ?? $body['phone'] ?? $body['email'] ?? ''));
+    $identifier = strtolower($rawId);
     $identifierClean = ltrim($identifier, '@');
+    $phoneNorm = normalize_phone_vn($rawId);
     $password = (string)($body['password'] ?? '');
 
     if ($identifierClean === '' || $password === '') {
-        respond(400, ['ok' => false, 'error' => 'Vui lòng nhập Gmail (hoặc @username) và mật khẩu.']);
+        respond(400, ['ok' => false, 'error' => 'Vui lòng nhập Số điện thoại (hoặc @username) và mật khẩu.']);
     }
 
-    $stmt = $db->prepare('SELECT * FROM users WHERE email = ? OR username = ? LIMIT 1');
-    $stmt->execute([$identifier, $identifierClean]);
+    $stmt = $db->prepare('SELECT * FROM users WHERE (phone != "" AND phone = ?) OR username = ? OR email = ? LIMIT 1');
+    $stmt->execute([$phoneNorm !== '' ? $phoneNorm : '__none__', $identifierClean, $identifier]);
     $user = $stmt->fetch();
 
     if (!$user || !password_verify($password, (string)$user['password_hash'])) {
-        respond(401, ['ok' => false, 'error' => 'Sai tài khoản hoặc mật khẩu.']);
+        respond(401, ['ok' => false, 'error' => 'Sai số điện thoại / @username hoặc mật khẩu.']);
     }
 
     $db->prepare('UPDATE users SET last_seen = ? WHERE id = ?')->execute([time(), $user['id']]);
@@ -1634,8 +1491,14 @@ function format_user(PDO $db, array $u): array {
     $groupsCnt = (int)$db->query("SELECT COUNT(*) FROM chat_members cm INNER JOIN chats c ON c.id = cm.chat_id WHERE c.is_group = 1 AND cm.user_id = " . $db->quote($id))->fetchColumn();
     $postsCnt = (int)$db->query("SELECT COUNT(*) FROM posts WHERE author_id = " . $db->quote($id))->fetchColumn();
 
+    $phone = (string)($u['phone'] ?? '');
+    if ($phone === '' && str_ends_with((string)$u['email'], '@phone.superapp.vn')) {
+        $phone = str_replace('@phone.superapp.vn', '', (string)$u['email']);
+    }
+
     return [
         'id' => $id,
+        'phone' => $phone,
         'email' => (string)$u['email'],
         'username' => (string)$u['username'],
         'display_name' => (string)$u['display_name'],

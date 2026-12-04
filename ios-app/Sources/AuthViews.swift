@@ -1,33 +1,27 @@
 import SwiftUI
 import UIKit
 
-/// Màn hình Đăng nhập / Tạo tài khoản bằng Gmail + @username + xác thực OTP 6 số gửi qua Gmail.
+/// Màn hình Đăng nhập / Tạo tài khoản tức thì bằng Số điện thoại + Tên + @username (KHÔNG OTP, ẩn hoàn toàn API endpoint).
 struct AuthFlowView: View {
     @ObservedObject private var session = AppSessionStore.shared
     @ObservedObject private var perms = PermissionsManager.shared
 
     @State private var isRegisterMode: Bool = false
-    @State private var isOTPStep: Bool = false
     @State private var showPassword: Bool = false
 
     // Form Đăng nhập
     @State private var loginIdentifier: String = ""
     @State private var loginPassword: String = ""
 
-    // Form Đăng ký Gmail + @username
+    // Form Đăng ký nhanh bằng SĐT + Họ tên + @username (không cần OTP)
     @State private var regDisplayName: String = ""
     @State private var regUsername: String = ""
-    @State private var regEmail: String = ""
+    @State private var regPhone: String = ""
     @State private var regPassword: String = ""
-    @State private var otpCode: String = ""
-    @State private var resendCountdown: Int = 0
 
     @State private var isLoading: Bool = false
     @State private var statusMessage: String = ""
     @State private var isError: Bool = false
-    @State private var showServerConfig: Bool = false
-
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ZStack {
@@ -47,31 +41,21 @@ struct AuthFlowView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 18) {
-                    // Thanh trạng thái kết nối Hosting + nút cấu hình Server API
-                    HStack(spacing: 10) {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(session.serverHealthLabel.contains("Online") ? Color.green : Color.orange)
-                                .frame(width: 8, height: 8)
-                            Text(session.serverHealthLabel)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(.white.opacity(0.82))
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Button {
-                            withAnimation { showServerConfig.toggle() }
-                        } label: {
-                            Image(systemName: "server.rack")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(.orange)
-                                .frame(width: 34, height: 34)
-                                .background(Color.white.opacity(0.08))
-                                .clipShape(Circle())
-                        }
+                    // Trạng thái SuperApp Cloud (ẩn hoàn toàn địa chỉ máy chủ API)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(session.serverHealthLabel.contains("Sẵn sàng") ? Color.green : Color.orange)
+                            .frame(width: 8, height: 8)
+                        Text(session.serverHealthLabel)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.84))
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 10)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color.white.opacity(0.07))
+                    .cornerRadius(20)
+                    .padding(.top, 12)
 
                     // Logo & Tagline
                     VStack(spacing: 8) {
@@ -95,53 +79,22 @@ struct AuthFlowView: View {
                             .font(.system(size: 30, weight: .heavy))
                             .foregroundColor(.white)
 
-                        Text("Chat · CallKit · Gaming Voice · Bảng tin · TikTok")
+                        Text("Đồng bộ 100% iPhone & Android · Rust Core v2.3")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white.opacity(0.72))
+                            .foregroundColor(.white.opacity(0.74))
                             .multilineTextAlignment(.center)
                     }
 
-                    // Hộp cấu hình Hosting API (ẩn gọn khi không cần)
-                    if showServerConfig {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Hosting API Endpoint (nexusaivn.site)")
-                                .font(.caption.bold())
-                                .foregroundColor(.orange)
-                            TextField("https://nexusaivn.site/superapp-api", text: $session.apiBaseURL)
-                                .font(.system(size: 14))
-                                .textInputAutocapitalization(.never)
-                                .disableAutocorrection(true)
-                                .keyboardType(.URL)
-                                .padding(11)
-                                .background(Color.white.opacity(0.09))
-                                .foregroundColor(.white)
-                                .cornerRadius(10)
-                            Button("Kiểm tra lại kết nối Hosting") {
-                                Task { await session.checkHealth() }
-                            }
-                            .font(.caption.bold())
-                            .foregroundColor(.green)
-                        }
-                        .padding(14)
-                        .background(Color.white.opacity(0.06))
-                        .cornerRadius(14)
-                        .padding(.horizontal, 20)
+                    Picker("Chế độ", selection: $isRegisterMode) {
+                        Text("Đăng nhập").tag(false)
+                        Text("Tạo tài khoản nhanh").tag(true)
                     }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 20)
 
-                    if !isOTPStep {
-                        Picker("Chế độ", selection: $isRegisterMode) {
-                            Text("Đăng nhập").tag(false)
-                            Text("Tạo tài khoản Gmail").tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal, 20)
-                    }
-
-                    // Thẻ biểu mẫu chính với nhãn rõ ràng, không bao giờ cắt chữ tiếng Việt
+                    // Thẻ biểu mẫu chính
                     VStack(spacing: 14) {
-                        if isOTPStep {
-                            otpVerificationCard
-                        } else if isRegisterMode {
+                        if isRegisterMode {
                             registerFormCard
                         } else {
                             loginFormCard
@@ -171,7 +124,7 @@ struct AuthFlowView: View {
                     .cornerRadius(20)
                     .padding(.horizontal, 18)
 
-                    // Nút trải nghiệm nhanh Local-First (gọn, không bị cắt mép)
+                    // Trải nghiệm nhanh Local-First
                     VStack(spacing: 10) {
                         Button {
                             session.enterLocalGuestMode()
@@ -212,22 +165,18 @@ struct AuthFlowView: View {
         .onAppear {
             Task { await session.checkHealth() }
         }
-        .onReceive(timer) { _ in
-            if resendCountdown > 0 {
-                resendCountdown -= 1
-            }
-        }
     }
 
     private var loginFormCard: some View {
         VStack(spacing: 13) {
             labeledField(
-                label: "Gmail hoặc @username",
-                icon: "at",
-                placeholder: "VD: tuandat@gmail.com hoặc @tuandat",
+                label: "Số điện thoại hoặc @username",
+                icon: "phone.fill",
+                placeholder: "VD: 0912345678 hoặc @tuandat",
                 text: $loginIdentifier,
                 isSecure: false,
-                isEmail: true
+                keyboard: .default,
+                noCaps: true
             )
             labeledField(
                 label: "Mật khẩu",
@@ -235,7 +184,8 @@ struct AuthFlowView: View {
                 placeholder: "Nhập mật khẩu của bạn",
                 text: $loginPassword,
                 isSecure: true,
-                isEmail: false
+                keyboard: .default,
+                noCaps: true
             )
 
             Button {
@@ -260,26 +210,28 @@ struct AuthFlowView: View {
     private var registerFormCard: some View {
         VStack(spacing: 12) {
             labeledField(
-                label: "Tên hiển thị",
+                label: "Họ và tên hiển thị",
                 icon: "person.fill",
                 placeholder: "VD: Tuấn Đạt",
                 text: $regDisplayName,
                 isSecure: false,
-                isEmail: false
+                keyboard: .default,
+                noCaps: false
             )
 
             VStack(alignment: .leading, spacing: 5) {
                 labeledField(
-                    label: "Username @ tìm bạn bè",
+                    label: "Tên tài khoản @username (tìm bạn bè)",
                     icon: "at",
                     placeholder: "VD: tuandat_vn",
                     text: $regUsername,
                     isSecure: false,
-                    isEmail: true
+                    keyboard: .asciiCapable,
+                    noCaps: true
                 )
                 let cleaned = regUsername.lowercased().replacingOccurrences(of: "@", with: "").filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }
                 if !cleaned.isEmpty {
-                    Text("Link tìm bạn bè của bạn: @\(cleaned)")
+                    Text("ID kết bạn của bạn: @\(cleaned)")
                         .font(.caption2.bold())
                         .foregroundColor(.orange)
                         .padding(.leading, 4)
@@ -287,12 +239,13 @@ struct AuthFlowView: View {
             }
 
             labeledField(
-                label: "Địa chỉ Gmail nhận OTP",
-                icon: "envelope.fill",
-                placeholder: "VD: tenban@gmail.com",
-                text: $regEmail,
+                label: "Số điện thoại (không cần OTP)",
+                icon: "phone.circle.fill",
+                placeholder: "VD: 0912345678",
+                text: $regPhone,
                 isSecure: false,
-                isEmail: true
+                keyboard: .phonePad,
+                noCaps: true
             )
 
             labeledField(
@@ -301,16 +254,17 @@ struct AuthFlowView: View {
                 placeholder: "Nhập mật khẩu bảo mật",
                 text: $regPassword,
                 isSecure: true,
-                isEmail: false
+                keyboard: .default,
+                noCaps: true
             )
 
             Button {
-                requestOTP()
+                performInstantRegister()
             } label: {
                 HStack(spacing: 8) {
                     if isLoading { ProgressView().tint(.white) }
-                    Image(systemName: "paperplane.fill")
-                    Text("Gửi mã OTP qua Gmail")
+                    Image(systemName: "checkmark.seal.fill")
+                    Text("Tạo tài khoản & Vào App ngay")
                         .font(.system(size: 16, weight: .bold))
                 }
                 .frame(maxWidth: .infinity)
@@ -326,100 +280,14 @@ struct AuthFlowView: View {
         }
     }
 
-    private var otpVerificationCard: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "envelope.badge.shield.half.filled")
-                .font(.system(size: 38))
-                .foregroundColor(.orange)
-
-            Text("Nhập mã OTP 6 chữ số")
-                .font(.title3.bold())
-                .foregroundColor(.white)
-
-            Text("Mã đã được gửi tới \(regEmail). Kiểm tra cả hộp thư Spam nếu chưa thấy.")
-                .font(.caption)
-                .foregroundColor(.white.opacity(0.78))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-
-            ZStack {
-                HStack(spacing: 8) {
-                    let chars = Array(otpCode.prefix(6))
-                    ForEach(0..<6, id: \.self) { idx in
-                        Text(idx < chars.count ? String(chars[idx]) : "•")
-                            .font(.system(size: 24, weight: .bold, design: .monospaced))
-                            .foregroundColor(idx < chars.count ? .orange : .white.opacity(0.32))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 52)
-                            .background(Color.white.opacity(0.08))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(idx < chars.count ? Color.orange : Color.white.opacity(0.18), lineWidth: 1.5)
-                            )
-                            .cornerRadius(12)
-                    }
-                }
-
-                TextField("", text: $otpCode)
-                    .keyboardType(.numberPad)
-                    .textContentType(.oneTimeCode)
-                    .foregroundColor(.clear)
-                    .accentColor(.clear)
-                    .frame(height: 52)
-                    .onChange(of: otpCode) { newVal in
-                        let digits = newVal.filter(\.isNumber)
-                        if digits.count > 6 {
-                            otpCode = String(digits.prefix(6))
-                        } else if digits != newVal {
-                            otpCode = digits
-                        }
-                    }
-            }
-
-            Button {
-                verifyOTP()
-            } label: {
-                HStack {
-                    if isLoading { ProgressView().tint(.white) }
-                    Text("Xác thực & Tạo tài khoản")
-                        .font(.system(size: 16, weight: .bold))
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(otpCode.count == 6 ? Color.green : Color.gray.opacity(0.45))
-                .foregroundColor(.white)
-                .cornerRadius(14)
-            }
-            .disabled(isLoading || otpCode.count != 6)
-
-            HStack {
-                Button("Sửa thông tin") {
-                    isOTPStep = false
-                    otpCode = ""
-                    statusMessage = ""
-                }
-                .font(.caption)
-                .foregroundColor(.white.opacity(0.75))
-
-                Spacer()
-
-                Button(resendCountdown > 0 ? "Gửi lại sau \(resendCountdown)s" : "Gửi lại mã OTP") {
-                    requestOTP()
-                }
-                .font(.caption.bold())
-                .foregroundColor(resendCountdown > 0 ? .gray : .orange)
-                .disabled(resendCountdown > 0 || isLoading)
-            }
-        }
-    }
-
     private func labeledField(
         label: String,
         icon: String,
         placeholder: String,
         text: Binding<String>,
         isSecure: Bool,
-        isEmail: Bool
+        keyboard: UIKeyboardType,
+        noCaps: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
@@ -448,9 +316,9 @@ struct AuthFlowView: View {
                         TextField("", text: text)
                             .font(.system(size: 15))
                             .foregroundColor(.white)
-                            .textInputAutocapitalization(isEmail ? .never : .words)
-                            .disableAutocorrection(isEmail || isSecure)
-                            .keyboardType(isEmail ? .emailAddress : .default)
+                            .textInputAutocapitalization(noCaps ? .never : .words)
+                            .disableAutocorrection(noCaps || isSecure)
+                            .keyboardType(keyboard)
                     }
                 }
 
@@ -490,37 +358,17 @@ struct AuthFlowView: View {
         }
     }
 
-    private func requestOTP() {
+    private func performInstantRegister() {
         isLoading = true
         statusMessage = ""
-        let cleanUser = regUsername.lowercased().replacingOccurrences(of: "@", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             do {
-                let msg = try await session.requestRegisterOTP(
-                    email: regEmail,
-                    username: cleanUser,
+                try await session.registerInstant(
+                    phone: regPhone,
+                    username: regUsername,
                     displayName: regDisplayName,
                     password: regPassword
                 )
-                isError = false
-                statusMessage = msg
-                isOTPStep = true
-                resendCountdown = 60
-                SoundEffectEngine.shared.playMessageSent()
-            } catch {
-                isError = true
-                statusMessage = error.localizedDescription
-            }
-            isLoading = false
-        }
-    }
-
-    private func verifyOTP() {
-        isLoading = true
-        statusMessage = ""
-        Task {
-            do {
-                try await session.verifyRegisterOTP(email: regEmail, otp: otpCode)
                 SoundEffectEngine.shared.playGamingModeActivated()
             } catch {
                 isError = true

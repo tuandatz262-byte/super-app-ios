@@ -12,7 +12,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * Tab Cá nhân & Cài đặt hệ thống (Đổi Avatar/Ảnh bìa thật, Test cuộc gọi đến, Quản lý Cache Video 50MB, Cấp quyền Android).
+ * Tab Cá nhân & Lõi Rust Core v2.3.0 (Đổi Avatar/Ảnh bìa, Test cuộc gọi, Test mã hoá E2E Rust, Dọn Cache 50MB · Ẩn hoàn toàn API Endpoint).
  */
 public final class ProfileTabView extends ScrollView {
     public interface ProfileActions {
@@ -30,8 +30,10 @@ public final class ProfileTabView extends ScrollView {
     private final FrameLayout avatarSlot;
     private final TextView nameTv;
     private final TextView handleTv;
+    private final TextView phoneTv;
     private final TextView bioTv;
     private final TextView statsTv;
+    private final TextView engineTv;
     private final TextView cacheInfoTv;
     private final TextView healthTv;
 
@@ -81,12 +83,14 @@ public final class ProfileTabView extends ScrollView {
 
         nameTv = UiKit.label(ctx, "Người dùng", 20, UiKit.TEXT_PRIMARY, true);
         handleTv = UiKit.label(ctx, "@username", 13, UiKit.ORANGE, true);
+        phoneTv = UiKit.label(ctx, "", 12, UiKit.GREEN, true);
         bioTv = UiKit.label(ctx, "", 13, UiKit.TEXT_SECONDARY, false);
         bioTv.setGravity(Gravity.CENTER);
         statsTv = UiKit.label(ctx, "0 Bạn bè · 0 Nhóm · 0 Bài viết", 12, UiKit.TEXT_MUTED, true);
 
         infoPad.addView(nameTv);
-        infoPad.addView(handleTv, UiKit.lpMargin(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, UiKit.dp(ctx, 2), 0, UiKit.dp(ctx, 6)));
+        infoPad.addView(handleTv, UiKit.lpMargin(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, UiKit.dp(ctx, 2), 0, UiKit.dp(ctx, 3)));
+        infoPad.addView(phoneTv, UiKit.lpMargin(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 5)));
         infoPad.addView(bioTv, UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
         infoPad.addView(statsTv, UiKit.lpMargin(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 12)));
 
@@ -102,25 +106,37 @@ public final class ProfileTabView extends ScrollView {
         profileCard.addView(infoPad);
         root.addView(profileCard, UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 14)));
 
-        // System / Cache / Cross-Platform Diagnostics Card
+        // Rust Core v2.3.0 & System Diagnostics Card (không hiển thị bất kỳ URL máy chủ nào!)
         LinearLayout sysCard = new LinearLayout(ctx);
         sysCard.setOrientation(LinearLayout.VERTICAL);
         sysCard.setBackground(UiKit.rounded(UiKit.SURFACE, 18, ctx));
         sysCard.setPadding(UiKit.dp(ctx, 16), UiKit.dp(ctx, 14), UiKit.dp(ctx, 16), UiKit.dp(ctx, 16));
 
-        sysCard.addView(UiKit.label(ctx, "Hệ thống SuperApp VN · Android v2.2.0", 15, UiKit.TEXT_PRIMARY, true),
+        sysCard.addView(UiKit.label(ctx, "⚡ Lõi Rust Core v2.3.0 · Hiệu năng & Bảo mật", 15, UiKit.TEXT_PRIMARY, true),
                 UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
 
-        healthTv = UiKit.label(ctx, "Server: " + api.apiBaseUrl, 12, UiKit.GREEN, false);
-        sysCard.addView(healthTv, UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 6)));
+        engineTv = UiKit.label(ctx, "Động cơ: " + RustCoreBridge.getEngineVersion(), 12, UiKit.ORANGE, true);
+        sysCard.addView(engineTv, UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 5)));
+
+        healthTv = UiKit.label(ctx, "● SuperApp Cloud · Đang kết nối...", 12, UiKit.GREEN, false);
+        sysCard.addView(healthTv, UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 5)));
 
         cacheInfoTv = UiKit.label(ctx, "Bộ nhớ đệm Video LRU: 0.0 MB / 50 MB (0 tệp)", 12, UiKit.TEXT_SECONDARY, false);
         sysCard.addView(cacheInfoTv, UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 12)));
 
+        sysCard.addView(UiKit.secondaryButton(ctx, "🔒 Kiểm thử két mã hoá Rust E2E (FNV-1a)", UiKit.CARD, UiKit.GREEN, v -> {
+            String sample = "SuperApp-VN-E2E-OK";
+            String sealed = RustCoreBridge.encryptLocalNote(sample, "android_key");
+            String opened = RustCoreBridge.decryptLocalNote(sealed, "android_key");
+            UiKit.toast(ctx, sample.equals(opened)
+                    ? "✓ Két mã hoá Rust E2E chuẩn (" + sealed.substring(0, Math.min(14, sealed.length())) + "...)"
+                    : "Lỗi kiểm thử mã hoá");
+        }), UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
+
         sysCard.addView(UiKit.secondaryButton(ctx, "🔔 Kiểm thử cuộc gọi đến (Chuông + Rung)", UiKit.CARD, UiKit.GREEN, v -> actions.simulateIncomingCall()),
                 UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
 
-        sysCard.addView(UiKit.secondaryButton(ctx, "🧹 Dọn sạch bộ nhớ đệm Video ngay", UiKit.CARD, UiKit.ORANGE, v -> {
+        sysCard.addView(UiKit.secondaryButton(ctx, "🧹 Dọn sạch bộ nhớ đệm Video 50MB", UiKit.CARD, UiKit.ORANGE, v -> {
             long freed = localStore.enforceDiskLimitMb(0);
             UiKit.toast(ctx, "Đã giải phóng " + String.format("%.1f MB", freed / (1024.0 * 1024.0)) + " bộ nhớ đệm!");
             refreshProfile();
@@ -141,8 +157,8 @@ public final class ProfileTabView extends ScrollView {
             @Override public void onError(String message) { bindUser(); }
         });
         api.checkHealth(new ApiClient.Callback<String>() {
-            @Override public void onSuccess(String data) { healthTv.setText("● " + data + " (" + api.apiBaseUrl + ")"); }
-            @Override public void onError(String message) { healthTv.setText("● Offline (" + api.apiBaseUrl + ")"); }
+            @Override public void onSuccess(String data) { healthTv.setText("● " + data); }
+            @Override public void onError(String message) { healthTv.setText("● Đang ngoại tuyến · Chế độ Local-First"); }
         });
         bindUser();
     }
@@ -152,7 +168,8 @@ public final class ProfileTabView extends ScrollView {
         Models.UserProfile u = api.currentUser;
         if (u != null) {
             nameTv.setText(u.displayName);
-            handleTv.setText("@" + u.username + " · " + u.email);
+            handleTv.setText("@" + u.username);
+            phoneTv.setText(u.phone.isEmpty() ? "" : ("📱 " + u.phone));
             bioTv.setText(u.bio.isEmpty() ? "Thành viên SuperApp VN (Android & iOS)" : u.bio);
             statsTv.setText(u.friendsCount + " Bạn bè · " + u.groupsCount + " Nhóm · " + u.postsCount + " Bài viết");
 
@@ -165,14 +182,15 @@ public final class ProfileTabView extends ScrollView {
                 });
             }
         }
+        engineTv.setText("Động cơ: " + RustCoreBridge.getEngineVersion());
         cacheInfoTv.setText("Bộ nhớ đệm Video LRU: " + localStore.getFormattedCacheMb()
-                + " / 50 MB (" + localStore.getCacheFileCount() + " tệp · Hàng đợi tối đa 50 video)");
+                + " / 50 MB (" + localStore.getCacheFileCount() + " tệp · Hàng đợi 20/+20/50)");
     }
 
     private void uploadAvatar() {
         Context ctx = getContext();
         if (api.authToken.isEmpty()) {
-            UiKit.toast(ctx, "Đăng nhập tài khoản để đổi ảnh đại diện đồng bộ lên hosting!");
+            UiKit.toast(ctx, "Đăng nhập tài khoản để đổi ảnh đại diện đồng bộ!");
             return;
         }
         actions.pickImage(uri -> {

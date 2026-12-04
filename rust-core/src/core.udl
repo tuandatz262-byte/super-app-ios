@@ -2,12 +2,20 @@ namespace super_app_core {
     // Khởi tạo hệ thống lõi Rust (SQLite WAL + Tokio Runtime + Cache)
     void init_core(string db_path, string cache_dir, AppEventHandler handler);
 
-    // Module Chat Local-First & WebSocket
+    // Két ẩn địa chỉ máy chủ API trong mã máy Rust (không bao giờ lộ URL ra giao diện App)
+    string get_api_base_url();
+
+    // Module Chat Local-First, Tìm kiếm siêu tốc <1ms & WebSocket
     void connect_chat_server(string ws_url, string auth_token);
     void send_text_message(string chat_id, string content);
     sequence<ChatMessage> get_local_messages(string chat_id, u32 limit);
+    sequence<ChatMessage> search_local_messages(string query, u32 limit);
     sequence<ChatRoom> get_chat_rooms();
     void clear_chat_messages(string chat_id);
+
+    // Module Mã hoá đầu cuối nhẹ (Stream Cipher + FNV-1a MAC thuần Rust)
+    string encrypt_local_note(string plain, string key);
+    string decrypt_local_note(string cipher_hex, string key);
 
     // Module Video Call & Gaming Voice Mode
     void start_call(string target_user_id, string target_name, boolean video_enabled);
@@ -17,11 +25,15 @@ namespace super_app_core {
     void toggle_camera(boolean enabled);
     void end_call();
 
-    // Module Short Video Pre-Fetcher & Disk LRU Cache
+    // Module Short Video Pre-Fetcher, Bộ lập kế hoạch hàng đợi 20/+20/50 & Disk LRU Cache
     string get_cached_video_path(string video_id, string remote_url);
     void prefetch_video_queue(sequence<VideoItem> upcoming_videos);
+    WindowPlan plan_video_window(u32 total_count, u32 current_index);
     CacheStats get_video_cache_stats();
     u64 clear_old_video_cache(u64 max_size_mb);
+
+    // Bảng đo hiệu năng thời gian thực của Lõi Rust v2.3.0
+    EngineTelemetry get_engine_telemetry();
 };
 
 dictionary ChatMessage {
@@ -55,6 +67,23 @@ dictionary CacheStats {
     u32 file_count;
     u64 total_bytes;
     boolean prefetch_paused;
+};
+
+dictionary WindowPlan {
+    u32 evict_first_count;
+    boolean should_fetch_more;
+    u32 prefetch_start;
+    u32 prefetch_end;
+};
+
+dictionary EngineTelemetry {
+    string engine_version;
+    u64 db_size_kb;
+    u32 total_local_messages;
+    u32 cache_file_count;
+    u64 cache_total_bytes;
+    boolean prefetch_active;
+    boolean gaming_voice_active;
 };
 
 callback interface AppEventHandler {

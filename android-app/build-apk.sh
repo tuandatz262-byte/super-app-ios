@@ -15,7 +15,7 @@ DEX_DIR="$OUT_DIR/dex"
 RES_FLAT="$OUT_DIR/res.zip"
 UNSIGNED_APK="$OUT_DIR/SuperApp-unsigned.apk"
 ALIGNED_APK="$OUT_DIR/SuperApp-aligned.apk"
-SIGNED_APK="$ROOT_DIR/build/SuperApp-VN-Android-v2.2.0.apk"
+SIGNED_APK="$ROOT_DIR/build/SuperApp-VN-Android-v2.3.0.apk"
 KEYSTORE="${SUPERAPP_KEYSTORE:-$OUT_DIR/superapp-release.jks}"
 
 echo "==> Android SDK: $ANDROID_SDK"
@@ -55,8 +55,14 @@ CLASS_FILES=$(find "$OBJ_DIR" -name "*.class")
   --output "$DEX_DIR" \
   $CLASS_FILES
 
-# 5. Package classes.dex into APK
+# 5. Package classes.dex + optional Rust native JNI .so libraries into APK
 (cd "$DEX_DIR" && zip -q -u "$UNSIGNED_APK" classes*.dex)
+if [ -d "$SCRIPT_DIR/src/main/jniLibs" ]; then
+  echo "==> Bundling Rust Core JNI native libraries (.so)..."
+  mkdir -p "$OUT_DIR/native_stage/lib"
+  cp -R "$SCRIPT_DIR/src/main/jniLibs/"* "$OUT_DIR/native_stage/lib/"
+  (cd "$OUT_DIR/native_stage" && zip -q -r -u "$UNSIGNED_APK" lib)
+fi
 
 # 6. Zipalign on 4-byte boundary (required for Android 11+ / R+)
 "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
