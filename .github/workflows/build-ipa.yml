@@ -37,7 +37,7 @@ jobs:
 
   build-ios-ipa:
     name: Build Unsigned iOS IPA (macOS Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-26
     steps:
       - name: 1. Checkout mã nguồn
         uses: actions/checkout@v4
