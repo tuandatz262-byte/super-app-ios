@@ -1,0 +1,47 @@
+name: Publish Direct IPA Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Workflow Run ID chứa artifact SuperApp-Unsigned-IPA"
+        required: true
+        default: "47383018567"
+      tag:
+        description: "Release tag (ví dụ v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-ipa:
+    name: Xuất link tải trực tiếp SuperApp-Unsigned.ipa
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tải artifact SuperApp-Unsigned-IPA từ CI run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh run download "${{ inputs.run_id }}" \
+            -R "${{ github.repository }}" \
+            -n SuperApp-Unsigned-IPA \
+            -D dist
+          ls -lh dist/SuperApp-Unsigned.ipa
+
+      - name: Tạo hoặc cập nhật GitHub Release với file .ipa trực tiếp
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag }}"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/SuperApp-Unsigned.ipa --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" dist/SuperApp-Unsigned.ipa \
+              -R "${{ github.repository }}" \
+              --title "SuperApp iOS ${TAG} (Unsigned IPA)" \
+              --notes "Bản dựng tự động SuperApp iOS (Rust Core + UniFFI + SwiftUI) từ CI Run #${{ inputs.run_id }}. Tải trực tiếp file \`SuperApp-Unsigned.ipa\` để tự ký (Sign) bằng Sideloadly, AltStore, SideStore, ESign hoặc Scarlet."
+          fi
