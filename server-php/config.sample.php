@@ -1,6 +1,8 @@
 <?php
 return [
     'APP_SECRET' => 'superapp_vn_secure_key_2026_x10hosting_default',
+    'USE_HOSTING_MAIL' => true,
+    'FROM_EMAIL' => 'noreply@nexusaivn.site',
     'SMTP_HOST' => 'smtp.gmail.com',
     'SMTP_USER' => '',
     'SMTP_PASS' => '',

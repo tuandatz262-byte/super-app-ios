@@ -48,11 +48,14 @@ try {
     if ($method === 'GET' && ($route === '/' || $route === '/health')) {
         $usersCount = (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
         $groupsCount = (int)$db->query('SELECT COUNT(*) FROM chats WHERE is_group = 1')->fetchColumn();
-        $smtpReady = (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
+        $useHostingMail = !array_key_exists('USE_HOSTING_MAIL', $cfg) || !empty($cfg['USE_HOSTING_MAIL']);
+        $smtpReady = $useHostingMail || (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
         respond(200, [
             'ok' => true,
             'service' => 'SuperApp VN Backend v2.1 (PHP 8 + SQLite WAL)',
             'smtp_ready' => $smtpReady,
+            'mail_mode' => (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) ? 'smtp' : ($useHostingMail ? 'hosting-mail' : 'none'),
+            'from_email' => (string)($cfg['FROM_EMAIL'] ?? 'noreply@nexusaivn.site'),
             'dev_otp_fallback' => !empty($cfg['DEV_OTP_FALLBACK']),
             'users' => $usersCount,
             'groups' => $groupsCount,
@@ -77,7 +80,8 @@ try {
     // ========================================================================
     if ($method === 'GET' && $route === '/admin/status') {
         $adminHash = get_setting($db, 'admin_password_hash');
-        $smtpReady = (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
+        $useHostingMail = !array_key_exists('USE_HOSTING_MAIL', $cfg) || !empty($cfg['USE_HOSTING_MAIL']);
+        $smtpReady = $useHostingMail || (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
         respond(200, [
             'ok' => true,
             'initialized' => $adminHash !== '',
