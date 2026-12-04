@@ -89,8 +89,8 @@ HTML;
         $errors[] = "SMTP({$host}): " . $res465['error'] . ' / ' . $res587['error'];
     }
 
-    // 3. Mail tích hợp sẵn của Hosting x10Hosting (PHP mail() gửi thẳng từ noreply@nexusaivn.site)
-    $useHostingMail = !array_key_exists('USE_HOSTING_MAIL', $cfg) || !empty($cfg['USE_HOSTING_MAIL']);
+    // 3. Mail tích hợp sẵn của Hosting x10Hosting (chỉ bật khi người dùng chọn thủ công, vì Gmail thường chặn thư chưa cấu hình SPF/DKIM)
+    $useHostingMail = !empty($cfg['USE_HOSTING_MAIL']);
     if ($useHostingMail && function_exists('mail')) {
         $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
         $encodedFrom = '=?UTF-8?B?' . base64_encode($fromName) . '?=';

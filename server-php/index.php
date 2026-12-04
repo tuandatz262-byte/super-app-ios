@@ -48,13 +48,15 @@ try {
     if ($method === 'GET' && ($route === '/' || $route === '/health')) {
         $usersCount = (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
         $groupsCount = (int)$db->query('SELECT COUNT(*) FROM chats WHERE is_group = 1')->fetchColumn();
-        $useHostingMail = !array_key_exists('USE_HOSTING_MAIL', $cfg) || !empty($cfg['USE_HOSTING_MAIL']);
-        $smtpReady = $useHostingMail || (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
+        $hasRealMail = (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
+        $useHostingMail = !empty($cfg['USE_HOSTING_MAIL']);
+        $smtpReady = $hasRealMail || $useHostingMail;
         respond(200, [
             'ok' => true,
             'service' => 'SuperApp VN Backend v2.1 (PHP 8 + SQLite WAL)',
             'smtp_ready' => $smtpReady,
-            'mail_mode' => (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) ? 'smtp' : ($useHostingMail ? 'hosting-mail' : 'none'),
+            'real_gmail_ready' => $hasRealMail,
+            'mail_mode' => !empty($cfg['GMAIL_SCRIPT_URL']) ? 'gmail-https-relay' : ((!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) ? 'smtp' : ($useHostingMail ? 'hosting-mail' : 'dev-fallback')),
             'from_email' => (string)($cfg['FROM_EMAIL'] ?? 'noreply@nexusaivn.site'),
             'dev_otp_fallback' => !empty($cfg['DEV_OTP_FALLBACK']),
             'users' => $usersCount,
@@ -80,8 +82,8 @@ try {
     // ========================================================================
     if ($method === 'GET' && $route === '/admin/status') {
         $adminHash = get_setting($db, 'admin_password_hash');
-        $useHostingMail = !array_key_exists('USE_HOSTING_MAIL', $cfg) || !empty($cfg['USE_HOSTING_MAIL']);
-        $smtpReady = $useHostingMail || (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
+        $hasRealMail = (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
+        $smtpReady = $hasRealMail || !empty($cfg['USE_HOSTING_MAIL']);
         respond(200, [
             'ok' => true,
             'initialized' => $adminHash !== '',
@@ -482,6 +484,7 @@ function handle_admin_dashboard(PDO $db, array $cfg): void {
     $onlineCnt = (int)$db->query("SELECT COUNT(*) FROM users WHERE last_seen >= {$cutoff}")->fetchColumn();
     $msgCnt = (int)$db->query('SELECT COUNT(*) FROM messages')->fetchColumn();
     $ttCmtCnt = (int)$db->query('SELECT COUNT(*) FROM tiktok_comments')->fetchColumn();
+    $pendingOtps = $db->query('SELECT email, username, otp_code, expires_at FROM pending_otps ORDER BY expires_at DESC LIMIT 20')->fetchAll();
 
     respond(200, [
         'ok' => true,
@@ -494,14 +497,18 @@ function handle_admin_dashboard(PDO $db, array $cfg): void {
             'tiktok_comments' => $ttCmtCnt,
         ],
         'config' => [
+            'use_hosting_mail' => !empty($cfg['USE_HOSTING_MAIL']),
+            'from_email' => (string)($cfg['FROM_EMAIL'] ?? 'noreply@nexusaivn.site'),
+            'smtp_host' => (string)($cfg['SMTP_HOST'] ?? 'smtp.gmail.com'),
             'smtp_user' => (string)($cfg['SMTP_USER'] ?? ''),
             'smtp_has_pass' => !empty($cfg['SMTP_PASS']),
             'smtp_from_name' => (string)($cfg['SMTP_FROM_NAME'] ?? 'SuperApp VN'),
             'gmail_script_url' => (string)($cfg['GMAIL_SCRIPT_URL'] ?? ''),
-            'gmail_script_key' => (string)($cfg['GMAIL_SCRIPT_KEY'] ?? ''),
+            'gmail_script_key' => (string)($cfg['GMAIL_SCRIPT_KEY'] ?? 'SUPERAPP_GMAIL_RELAY_KEY'),
             'dev_otp_fallback' => !empty($cfg['DEV_OTP_FALLBACK']),
             'public_base_url' => (string)($cfg['PUBLIC_BASE_URL'] ?? 'https://nexusaivn.site/superapp-api'),
         ],
+        'pending_otps' => $pendingOtps,
         'users' => $users,
         'groups' => $groups,
         'posts' => $posts,
@@ -513,7 +520,17 @@ function handle_admin_save_settings(PDO $db, array $cfg, string $cfgPath, array 
     if (empty($newCfg['APP_SECRET']) || str_contains((string)$newCfg['APP_SECRET'], 'CHANGE_ME')) {
         $newCfg['APP_SECRET'] = bin2hex(random_bytes(32));
     }
-    $newCfg['SMTP_HOST'] = 'smtp.gmail.com';
+    if (array_key_exists('use_hosting_mail', $body)) {
+        $newCfg['USE_HOSTING_MAIL'] = !empty($body['use_hosting_mail']);
+    }
+    if (!empty($body['from_email'])) {
+        $newCfg['FROM_EMAIL'] = trim((string)$body['from_email']);
+    }
+    if (!empty($body['smtp_host'])) {
+        $newCfg['SMTP_HOST'] = trim((string)$body['smtp_host']);
+    } else {
+        $newCfg['SMTP_HOST'] = (string)($newCfg['SMTP_HOST'] ?? 'smtp.gmail.com');
+    }
     if (array_key_exists('smtp_user', $body)) {
         $newCfg['SMTP_USER'] = trim((string)$body['smtp_user']);
     }
