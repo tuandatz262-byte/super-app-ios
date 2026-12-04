@@ -162,9 +162,9 @@ function superapp_smtp_send(
     ]);
 
     $remote = ($mode === 'ssl' ? 'ssl://' : 'tcp://') . $host . ':' . $port;
-    $sock = @stream_socket_client($remote, $errno, $errstr, 12, STREAM_CLIENT_CONNECT, $ctx);
-    if (!$sock) return ['ok' => false, 'error' => "Port {$port}: {$errstr} ({$errno})"];
-    stream_set_timeout($sock, 12);
+    $sock = @stream_socket_client($remote, $errno, $errstr, 5, STREAM_CLIENT_CONNECT, $ctx);
+    if (!$sock) return ['ok' => false, 'error' => "Cổng {$port} bị chặn hoặc timeout ({$errstr})"];
+    stream_set_timeout($sock, 6);
 
     $step = superapp_smtp_cmd($sock, '', [220]);
     if (!$step['ok']) { fclose($sock); return $step; }

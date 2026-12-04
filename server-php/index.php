@@ -138,7 +138,7 @@ try {
             if ($res['ok']) {
                 respond(200, ['ok' => true, 'message' => "Đã gửi email OTP thử nghiệm tới {$to} qua " . ($res['transport'] ?? 'SMTP') . '!']);
             }
-            respond(502, ['ok' => false, 'error' => $res['error'] ?? 'Gửi email thất bại.']);
+            respond(400, ['ok' => false, 'error' => $res['error'] ?? 'Gửi email thất bại.']);
         }
         if ($method === 'POST' && $route === '/admin/users/delete') {
             $uid = trim((string)($body['user_id'] ?? ''));
