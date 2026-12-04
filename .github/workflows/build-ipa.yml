@@ -133,16 +133,16 @@ jobs:
           path: build/SuperApp-Unsigned.ipa
           retention-days: 30
 
-      - name: 11. Phát hành link tải trực tiếp .IPA lên GitHub Release v2.0.0
+      - name: 11. Phát hành link tải trực tiếp .IPA lên GitHub Release v2.1.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.0.0"
+          TAG="v2.1.0"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" build/SuperApp-Unsigned.ipa --clobber -R "${{ github.repository }}"
           else
             gh release create "$TAG" build/SuperApp-Unsigned.ipa \
               -R "${{ github.repository }}" \
-              --title "SuperApp iOS v2.0.0 — CallKit + TikTok + Gmail OTP + Social" \
-              --notes "Bản dựng v2.0.0 tự động (Rust Core + UniFFI + SwiftUI + CallKit + TikTok Live + Tài khoản Gmail OTP + Nhóm chat + Bảng tin + Ảnh đại diện). Tải thẳng file \`SuperApp-Unsigned.ipa\` để ký cài lên iPhone."
+              --title "SuperApp iOS v2.1.0 — Fix TikTok Fullscreen + Comments + Form Chữ + Admin Web" \
+              --notes "Bản dựng v2.1.0: Sửa toàn bộ form chữ & bố cục TikTok tràn viền, mở bình luận TikTok thật + gửi bình luận mới, kết nối trực tiếp Admin & API tại https://nexusaivn.site."
           fi

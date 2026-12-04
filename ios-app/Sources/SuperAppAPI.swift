@@ -491,16 +491,16 @@ final class AppSessionStore: ObservableObject {
            !list.isEmpty {
             let src = (json["source"] as? String) ?? "tiktok_live"
             tiktokVideos = list
-            tiktokSourceLabel = src == "tiktok_live" ? "TikTok Live VN (\(list.count))" : "Video Dự Phòng (\(list.count))"
+            tiktokSourceLabel = src == "tiktok_live" ? "TikTok VN" : "Video Demo"
             prefetchVideoQueue(upcomingVideos: list.map { $0.toRustVideoItem() })
             CoreBridge.shared.refreshCacheStats()
             return
         }
 
-        // 2. Gọi trực tiếp TikWM API từ iPhone nếu hosting chưa được deploy lên x10Hosting
+        // 2. Gọi trực tiếp TikWM API từ iPhone nếu hosting chưa sẵn sàng
         if let direct = await fetchDirectTikTokFeed(region: region), !direct.isEmpty {
             tiktokVideos = direct
-            tiktokSourceLabel = "TikTok Direct VN (\(direct.count))"
+            tiktokSourceLabel = "TikTok VN"
             prefetchVideoQueue(upcomingVideos: direct.map { $0.toRustVideoItem() })
             CoreBridge.shared.refreshCacheStats()
             return
@@ -526,14 +526,14 @@ final class AppSessionStore: ObservableObject {
            let list = decodeField(json, key: "videos", as: [TikTokVideo].self),
            !list.isEmpty {
             tiktokVideos = list
-            tiktokSourceLabel = "TikTok #\(trimmed) (\(list.count))"
+            tiktokSourceLabel = "#\(trimmed)"
             prefetchVideoQueue(upcomingVideos: list.map { $0.toRustVideoItem() })
             return
         }
 
         if let direct = await fetchDirectTikTokSearch(keyword: trimmed), !direct.isEmpty {
             tiktokVideos = direct
-            tiktokSourceLabel = "TikTok #\(trimmed) (\(direct.count))"
+            tiktokSourceLabel = "#\(trimmed)"
             prefetchVideoQueue(upcomingVideos: direct.map { $0.toRustVideoItem() })
         }
     }
@@ -543,7 +543,7 @@ final class AppSessionStore: ObservableObject {
         if let json = try? await requestJSON(method: "POST", route: "/tiktok/resolve", body: ["url": clean], authenticated: false),
            let vid = decodeField(json, key: "video", as: TikTokVideo.self) {
             tiktokVideos.insert(vid, at: 0)
-            tiktokSourceLabel = "TikTok Link HD"
+            tiktokSourceLabel = "TikTok HD"
             prefetchVideoQueue(upcomingVideos: [vid.toRustVideoItem()])
             return vid
         }
@@ -557,11 +557,73 @@ final class AppSessionStore: ObservableObject {
            let item = root["data"] as? [String: Any],
            let vid = parseDirectTikWM(item) {
             tiktokVideos.insert(vid, at: 0)
-            tiktokSourceLabel = "TikTok Link HD"
+            tiktokSourceLabel = "TikTok HD"
             prefetchVideoQueue(upcomingVideos: [vid.toRustVideoItem()])
             return vid
         }
         throw APIError.message("Không đọc được video từ link TikTok này. Hãy kiểm tra link công khai!")
+    }
+
+    /// Tải bình luận thật của video TikTok (ưu tiên từ hosting nexusaivn.site, dự phòng gọi trực tiếp TikWM).
+    func fetchTikTokComments(videoId: String) async -> [TikTokComment] {
+        if let json = try? await requestJSON(method: "GET", route: "/tiktok/comments", query: ["video_id": videoId], authenticated: false),
+           let list = decodeField(json, key: "comments", as: [TikTokComment].self),
+           !list.isEmpty {
+            return list
+        }
+
+        // Gọi trực tiếp TikWM comment/list nếu server chưa có dữ liệu hoặc offline tạm thời
+        let rawId = videoId.replacingOccurrences(of: "tt_", with: "")
+        guard let url = URL(string: "https://www.tikwm.com/api/comment/list?url=\(rawId)&count=25"),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dataObj = root["data"] as? [String: Any],
+              let arr = dataObj["comments"] as? [[String: Any]] else {
+            return []
+        }
+
+        return arr.compactMap { c in
+            let text = (c["text"] as? String) ?? ""
+            guard !text.isEmpty else { return nil }
+            let u = c["user"] as? [String: Any] ?? [:]
+            var av = (u["avatar"] as? String) ?? ""
+            if av.hasPrefix("/") { av = "https://www.tikwm.com" + av }
+            return TikTokComment(
+                id: "ttc_\((c["id"] as? String) ?? UUID().uuidString)",
+                authorName: (u["nickname"] as? String) ?? (u["unique_id"] as? String) ?? "Người dùng TikTok",
+                authorUsername: (u["unique_id"] as? String) ?? "tiktok",
+                authorAvatar: av,
+                content: text,
+                likesCount: (c["digg_count"] as? Int) ?? 0,
+                timestamp: Int64((c["create_time"] as? Int) ?? Int(Date().timeIntervalSince1970)),
+                source: "tiktok"
+            )
+        }
+    }
+
+    /// Đăng bình luận mới lên video TikTok (lưu trên hosting nexusaivn.site).
+    func postTikTokComment(videoId: String, content: String) async -> TikTokComment? {
+        let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        let authorName = currentUser?.displayName ?? "Bạn"
+        if let json = try? await requestJSON(
+            method: "POST",
+            route: "/tiktok/comments",
+            body: ["video_id": videoId, "content": clean, "author_name": authorName],
+            authenticated: !authToken.isEmpty
+        ), let cmt = decodeField(json, key: "comment", as: TikTokComment.self) {
+            return cmt
+        }
+        return TikTokComment(
+            id: "local_\(UUID().uuidString.prefix(8))",
+            authorName: authorName,
+            authorUsername: currentUser?.username ?? "local_user",
+            authorAvatar: currentUser?.avatarUrl ?? "",
+            content: clean,
+            likesCount: 1,
+            timestamp: Int64(Date().timeIntervalSince1970),
+            source: "superapp"
+        )
     }
 
     private func fetchDirectTikTokFeed(region: String) async -> [TikTokVideo]? {

@@ -176,6 +176,25 @@ struct TikTokVideo: Codable, Identifiable, Equatable {
     }
 }
 
+struct TikTokComment: Codable, Identifiable, Equatable {
+    let id: String
+    let authorName: String
+    let authorUsername: String
+    let authorAvatar: String
+    let content: String
+    let likesCount: Int
+    let timestamp: Int64
+    let source: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, content, timestamp, source
+        case authorName = "author_name"
+        case authorUsername = "author_username"
+        case authorAvatar = "author_avatar"
+        case likesCount = "likes_count"
+    }
+}
+
 struct IncomingCallSignal: Codable, Equatable {
     let callId: String
     let callerId: String

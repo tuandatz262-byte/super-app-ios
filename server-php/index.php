@@ -13,8 +13,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once __DIR__ . '/mailer.php';
 
-$cfg = file_exists(__DIR__ . '/config.php')
-    ? require __DIR__ . '/config.php'
+$cfgPath = __DIR__ . '/config.php';
+$cfg = file_exists($cfgPath)
+    ? require $cfgPath
     : require __DIR__ . '/config.sample.php';
 
 $dataDir = __DIR__ . '/data';
@@ -41,15 +42,18 @@ if (!is_array($body)) {
 }
 
 try {
-    // --- PUBLIC ROUTES ---
+    // ========================================================================
+    // PUBLIC HEALTH & AUTH ROUTES
+    // ========================================================================
     if ($method === 'GET' && ($route === '/' || $route === '/health')) {
         $usersCount = (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
         $groupsCount = (int)$db->query('SELECT COUNT(*) FROM chats WHERE is_group = 1')->fetchColumn();
         $smtpReady = (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
         respond(200, [
             'ok' => true,
-            'service' => 'SuperApp VN Backend (PHP 8 + SQLite WAL)',
+            'service' => 'SuperApp VN Backend v2.1 (PHP 8 + SQLite WAL)',
             'smtp_ready' => $smtpReady,
+            'dev_otp_fallback' => !empty($cfg['DEV_OTP_FALLBACK']),
             'users' => $usersCount,
             'groups' => $groupsCount,
             'server_time' => time(),
@@ -68,7 +72,106 @@ try {
         handle_login($db, $cfg, $body);
     }
 
-    // --- TIKTOK LIVE PROXY (dùng được ngay cả trước hoặc sau đăng nhập) ---
+    // ========================================================================
+    // ADMIN WEB PANEL ROUTES (https://nexusaivn.site/)
+    // ========================================================================
+    if ($method === 'GET' && $route === '/admin/status') {
+        $adminHash = get_setting($db, 'admin_password_hash');
+        $smtpReady = (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
+        respond(200, [
+            'ok' => true,
+            'initialized' => $adminHash !== '',
+            'smtp_ready' => $smtpReady,
+            'users' => (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn(),
+            'groups' => (int)$db->query('SELECT COUNT(*) FROM chats WHERE is_group = 1')->fetchColumn(),
+            'messages' => (int)$db->query('SELECT COUNT(*) FROM messages')->fetchColumn(),
+            'posts' => (int)$db->query('SELECT COUNT(*) FROM posts')->fetchColumn(),
+        ]);
+    }
+
+    if ($method === 'POST' && $route === '/admin/setup') {
+        $existing = get_setting($db, 'admin_password_hash');
+        if ($existing !== '') {
+            respond(409, ['ok' => false, 'error' => 'Mật khẩu quản trị đã được thiết lập. Hãy đăng nhập!']);
+        }
+        $pass = (string)($body['password'] ?? '');
+        if (strlen($pass) < 6) {
+            respond(400, ['ok' => false, 'error' => 'Mật khẩu quản trị phải dài ít nhất 6 ký tự.']);
+        }
+        set_setting($db, 'admin_password_hash', password_hash($pass, PASSWORD_BCRYPT));
+        respond(200, ['ok' => true, 'admin_token' => make_admin_token($cfg)]);
+    }
+
+    if ($method === 'POST' && $route === '/admin/login') {
+        $existing = get_setting($db, 'admin_password_hash');
+        if ($existing === '') {
+            respond(400, ['ok' => false, 'error' => 'Chưa thiết lập mật khẩu quản trị lần đầu.']);
+        }
+        $pass = (string)($body['password'] ?? '');
+        if (!password_verify($pass, $existing)) {
+            respond(401, ['ok' => false, 'error' => 'Mật khẩu quản trị không đúng.']);
+        }
+        respond(200, ['ok' => true, 'admin_token' => make_admin_token($cfg)]);
+    }
+
+    if (str_starts_with($route, '/admin/')) {
+        require_admin($cfg);
+
+        if ($method === 'GET' && $route === '/admin/dashboard') {
+            handle_admin_dashboard($db, $cfg);
+        }
+        if ($method === 'POST' && $route === '/admin/settings') {
+            handle_admin_save_settings($db, $cfg, $cfgPath, $body);
+        }
+        if ($method === 'POST' && $route === '/admin/test-email') {
+            $to = trim((string)($body['to_email'] ?? $cfg['SMTP_USER'] ?? ''));
+            if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
+                respond(400, ['ok' => false, 'error' => 'Nhập địa chỉ Gmail hợp lệ để gửi thử OTP.']);
+            }
+            $res = superapp_send_otp_email($cfg, $to, 'Quản trị viên SuperApp', (string)random_int(100000, 999999));
+            if ($res['ok']) {
+                respond(200, ['ok' => true, 'message' => "Đã gửi email OTP thử nghiệm tới {$to} qua " . ($res['transport'] ?? 'SMTP') . '!']);
+            }
+            respond(502, ['ok' => false, 'error' => $res['error'] ?? 'Gửi email thất bại.']);
+        }
+        if ($method === 'POST' && $route === '/admin/users/delete') {
+            $uid = trim((string)($body['user_id'] ?? ''));
+            if ($uid === '' || $uid === 'user_superbot') {
+                respond(400, ['ok' => false, 'error' => 'Không thể xoá tài khoản hệ thống này.']);
+            }
+            $db->prepare('DELETE FROM users WHERE id = ?')->execute([$uid]);
+            $db->prepare('DELETE FROM chat_members WHERE user_id = ?')->execute([$uid]);
+            $db->prepare('DELETE FROM friendships WHERE requester_id = ? OR addressee_id = ?')->execute([$uid, $uid]);
+            respond(200, ['ok' => true]);
+        }
+        if ($method === 'POST' && $route === '/admin/groups/delete') {
+            $cid = trim((string)($body['chat_id'] ?? ''));
+            if ($cid === '') respond(400, ['ok' => false, 'error' => 'Thiếu chat_id.']);
+            $db->prepare('DELETE FROM chats WHERE id = ?')->execute([$cid]);
+            $db->prepare('DELETE FROM chat_members WHERE chat_id = ?')->execute([$cid]);
+            $db->prepare('DELETE FROM messages WHERE chat_id = ?')->execute([$cid]);
+            respond(200, ['ok' => true]);
+        }
+        if ($method === 'POST' && $route === '/admin/posts/delete') {
+            $pid = trim((string)($body['post_id'] ?? ''));
+            if ($pid === '') respond(400, ['ok' => false, 'error' => 'Thiếu post_id.']);
+            $db->prepare('DELETE FROM posts WHERE id = ?')->execute([$pid]);
+            $db->prepare('DELETE FROM post_likes WHERE post_id = ?')->execute([$pid]);
+            $db->prepare('DELETE FROM post_comments WHERE post_id = ?')->execute([$pid]);
+            respond(200, ['ok' => true]);
+        }
+        if ($method === 'POST' && $route === '/admin/clear-tiktok-cache') {
+            foreach (glob($cacheDir . '/*.json') ?: [] as $f) {
+                @unlink($f);
+            }
+            respond(200, ['ok' => true, 'message' => 'Đã xoá sạch bộ nhớ đệm TikTok trên server!']);
+        }
+        respond(404, ['ok' => false, 'error' => 'Admin route not found']);
+    }
+
+    // ========================================================================
+    // TIKTOK LIVE FEED / SEARCH / RESOLVE / COMMENTS
+    // ========================================================================
     if ($method === 'GET' && $route === '/tiktok/feed') {
         $region = preg_replace('/[^A-Z]/', '', strtoupper((string)($_GET['region'] ?? 'VN'))) ?: 'VN';
         $count = max(5, min(20, (int)($_GET['count'] ?? 12)));
@@ -86,7 +189,19 @@ try {
         handle_tiktok_resolve($url);
     }
 
-    // --- AUTHENTICATED ROUTES ---
+    if ($method === 'GET' && $route === '/tiktok/comments') {
+        $videoId = trim((string)($_GET['video_id'] ?? ''));
+        handle_get_tiktok_comments($db, $videoId);
+    }
+
+    if ($method === 'POST' && $route === '/tiktok/comments') {
+        $optUser = try_auth($db, $cfg);
+        handle_post_tiktok_comment($db, $optUser, $body);
+    }
+
+    // ========================================================================
+    // AUTHENTICATED APP ROUTES
+    // ========================================================================
     $user = require_auth($db, $cfg);
 
     if ($method === 'GET' && $route === '/me') {
@@ -192,6 +307,11 @@ try {
 
 function init_db(PDO $db): void {
     $db->exec("
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
             email TEXT UNIQUE NOT NULL,
@@ -220,7 +340,7 @@ function init_db(PDO $db): void {
             id TEXT PRIMARY KEY,
             requester_id TEXT NOT NULL,
             addressee_id TEXT NOT NULL,
-            status TEXT NOT NULL, -- pending | accepted
+            status TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             UNIQUE(requester_id, addressee_id)
         );
@@ -278,6 +398,18 @@ function init_db(PDO $db): void {
             created_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS tiktok_comments (
+            id TEXT PRIMARY KEY,
+            video_id TEXT NOT NULL,
+            author_name TEXT NOT NULL,
+            author_username TEXT NOT NULL,
+            author_avatar TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL,
+            likes_count INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tt_cmt_vid ON tiktok_comments(video_id, created_at);
+
         CREATE TABLE IF NOT EXISTS call_signals (
             id TEXT PRIMARY KEY,
             caller_id TEXT NOT NULL,
@@ -285,12 +417,11 @@ function init_db(PDO $db): void {
             chat_id TEXT NOT NULL DEFAULT '',
             is_video INTEGER NOT NULL DEFAULT 0,
             is_gaming_mode INTEGER NOT NULL DEFAULT 0,
-            status TEXT NOT NULL, -- ringing | accepted | ended | declined
+            status TEXT NOT NULL,
             updated_at INTEGER NOT NULL
         );
     ");
 
-    // Tạo tài khoản chính thức & phòng cộng đồng mặc định để người dùng mới có sẵn nội dung thử nghiệm
     $botCount = (int)$db->query("SELECT COUNT(*) FROM users WHERE id = 'user_superbot'")->fetchColumn();
     if ($botCount === 0) {
         $now = time();
@@ -309,8 +440,111 @@ function init_db(PDO $db): void {
             ->execute(['welcome-msg-1', 'squad-global', 'user_squad_host', 'Chào mừng anh em vào Squad Leo Rank! Bấm nút Game Voice góc trên để gọi CallKit không lag nhé 🎮', $now - 120]);
 
         $db->prepare('INSERT OR IGNORE INTO posts (id, author_id, content, created_at) VALUES (?, ?, ?, ?)')
-            ->execute(['post-welcome-1', 'user_superbot', 'Chào mừng đến với SuperApp VN v2.0! Kết hợp Chat tốc độ cao, Gaming Voice CallKit thật, Bảng tin, Tìm bạn @username và Video TikTok tích hợp bộ đệm Rust 0ms 🚀🔥', $now - 300]);
+            ->execute(['post-welcome-1', 'user_superbot', 'Chào mừng đến với SuperApp VN v2.1! Chat tốc độ cao, Gaming Voice CallKit thật, Bảng tin, Tìm bạn @username và Video TikTok có bình luận + bộ đệm Rust 0ms 🚀🔥', $now - 300]);
     }
+}
+
+function get_setting(PDO $db, string $key): string {
+    $stmt = $db->prepare('SELECT value FROM settings WHERE key = ?');
+    $stmt->execute([$key]);
+    $row = $stmt->fetch();
+    return $row ? (string)$row['value'] : '';
+}
+
+function set_setting(PDO $db, string $key, string $val): void {
+    $db->prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        ->execute([$key, $val]);
+}
+
+// ============================================================================
+// ADMIN HANDLERS
+// ============================================================================
+
+function handle_admin_dashboard(PDO $db, array $cfg): void {
+    $cutoff = time() - 300;
+    $users = $db->query('SELECT id, email, username, display_name, avatar_url, bio, status_text, last_seen, created_at FROM users ORDER BY created_at DESC LIMIT 100')->fetchAll();
+    $groups = $db->query('
+        SELECT c.id, c.name, c.description, c.is_voice_squad, c.created_at,
+               (SELECT COUNT(*) FROM chat_members cm WHERE cm.chat_id = c.id) AS member_count,
+               (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS message_count
+        FROM chats c WHERE c.is_group = 1 ORDER BY c.created_at DESC LIMIT 50
+    ')->fetchAll();
+    $posts = $db->query('
+        SELECT p.id, p.content, p.image_url, p.created_at, u.display_name, u.username,
+               (SELECT COUNT(*) FROM post_likes pl WHERE pl.post_id = p.id) AS likes_count
+        FROM posts p INNER JOIN users u ON u.id = p.author_id ORDER BY p.created_at DESC LIMIT 50
+    ')->fetchAll();
+
+    $onlineCnt = (int)$db->query("SELECT COUNT(*) FROM users WHERE last_seen >= {$cutoff}")->fetchColumn();
+    $msgCnt = (int)$db->query('SELECT COUNT(*) FROM messages')->fetchColumn();
+    $ttCmtCnt = (int)$db->query('SELECT COUNT(*) FROM tiktok_comments')->fetchColumn();
+
+    respond(200, [
+        'ok' => true,
+        'stats' => [
+            'users' => count($users),
+            'online' => $onlineCnt,
+            'groups' => count($groups),
+            'messages' => $msgCnt,
+            'posts' => count($posts),
+            'tiktok_comments' => $ttCmtCnt,
+        ],
+        'config' => [
+            'smtp_user' => (string)($cfg['SMTP_USER'] ?? ''),
+            'smtp_has_pass' => !empty($cfg['SMTP_PASS']),
+            'smtp_from_name' => (string)($cfg['SMTP_FROM_NAME'] ?? 'SuperApp VN'),
+            'gmail_script_url' => (string)($cfg['GMAIL_SCRIPT_URL'] ?? ''),
+            'gmail_script_key' => (string)($cfg['GMAIL_SCRIPT_KEY'] ?? ''),
+            'dev_otp_fallback' => !empty($cfg['DEV_OTP_FALLBACK']),
+            'public_base_url' => (string)($cfg['PUBLIC_BASE_URL'] ?? 'https://nexusaivn.site/superapp-api'),
+        ],
+        'users' => $users,
+        'groups' => $groups,
+        'posts' => $posts,
+    ]);
+}
+
+function handle_admin_save_settings(PDO $db, array $cfg, string $cfgPath, array $body): void {
+    $newCfg = $cfg;
+    if (empty($newCfg['APP_SECRET']) || str_contains((string)$newCfg['APP_SECRET'], 'CHANGE_ME')) {
+        $newCfg['APP_SECRET'] = bin2hex(random_bytes(32));
+    }
+    $newCfg['SMTP_HOST'] = 'smtp.gmail.com';
+    if (array_key_exists('smtp_user', $body)) {
+        $newCfg['SMTP_USER'] = trim((string)$body['smtp_user']);
+    }
+    if (!empty($body['smtp_pass'])) {
+        $newCfg['SMTP_PASS'] = preg_replace('/\s+/', '', (string)$body['smtp_pass']);
+    }
+    if (array_key_exists('smtp_from_name', $body) && trim((string)$body['smtp_from_name']) !== '') {
+        $newCfg['SMTP_FROM_NAME'] = trim((string)$body['smtp_from_name']);
+    }
+    if (array_key_exists('gmail_script_url', $body)) {
+        $newCfg['GMAIL_SCRIPT_URL'] = trim((string)$body['gmail_script_url']);
+    }
+    if (array_key_exists('gmail_script_key', $body)) {
+        $newCfg['GMAIL_SCRIPT_KEY'] = trim((string)$body['gmail_script_key']);
+    }
+    if (array_key_exists('dev_otp_fallback', $body)) {
+        $newCfg['DEV_OTP_FALLBACK'] = !empty($body['dev_otp_fallback']);
+    }
+    if (!empty($body['public_base_url'])) {
+        $newCfg['PUBLIC_BASE_URL'] = rtrim(trim((string)$body['public_base_url']), '/');
+    }
+
+    $phpCode = "<?php\nreturn " . var_export($newCfg, true) . ";\n";
+    if (@file_put_contents($cfgPath, $phpCode) === false) {
+        respond(500, ['ok' => false, 'error' => 'Không ghi được config.php trên hosting (kiểm tra quyền ghi thư mục superapp-api).']);
+    }
+
+    if (!empty($body['new_admin_password'])) {
+        $np = (string)$body['new_admin_password'];
+        if (strlen($np) >= 6) {
+            set_setting($db, 'admin_password_hash', password_hash($np, PASSWORD_BCRYPT));
+        }
+    }
+
+    respond(200, ['ok' => true, 'message' => 'Đã lưu cấu hình Gmail OTP & Hosting thành công!']);
 }
 
 // ============================================================================
@@ -350,14 +584,16 @@ function handle_request_otp(PDO $db, array $cfg, array $body): void {
     }
 
     $otp = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $expiresAt = time() + 300; // 5 phút
+    $expiresAt = time() + 300;
     $passwordHash = password_hash($password, PASSWORD_BCRYPT);
 
     $mailResult = superapp_send_otp_email($cfg, $email, $displayName, $otp);
-    if (!$mailResult['ok']) {
+    $devFallback = !empty($cfg['DEV_OTP_FALLBACK']);
+
+    if (!$mailResult['ok'] && !$devFallback) {
         respond(503, [
             'ok' => false,
-            'error' => $mailResult['error'] ?? 'Không gửi được email OTP.',
+            'error' => $mailResult['error'] ?? 'Không gửi được email OTP. Hãy cấu hình Gmail SMTP tại trang quản trị nexusaivn.site!',
         ]);
     }
 
@@ -374,12 +610,22 @@ function handle_request_otp(PDO $db, array $cfg, array $body): void {
     ');
     $stmt->execute([$email, $username, $displayName, $passwordHash, $otp, $expiresAt]);
 
-    respond(200, [
-        'ok' => true,
-        'message' => "Đã gửi mã OTP 6 số đến {$email}. Kiểm tra cả hộp thư Spam nếu chưa thấy!",
-        'transport' => $mailResult['transport'] ?? 'smtp',
-        'expires_in' => 300,
-    ]);
+    if ($mailResult['ok']) {
+        respond(200, [
+            'ok' => true,
+            'message' => "Đã gửi mã OTP 6 số đến {$email}. Kiểm tra cả hộp thư Spam nếu chưa thấy!",
+            'transport' => $mailResult['transport'] ?? 'smtp',
+            'expires_in' => 300,
+        ]);
+    } else {
+        // Khi chưa điền Gmail SMTP trên trang quản trị và đang bật DEV_OTP_FALLBACK -> cho phép xác thực ngay
+        respond(200, [
+            'ok' => true,
+            'message' => "Chưa cấu hình Gmail SMTP trên web quản trị nexusaivn.site -> Mã OTP tạm thời của bạn là: {$otp}",
+            'transport' => 'dev-fallback',
+            'expires_in' => 300,
+        ]);
+    }
 }
 
 function handle_verify_otp(PDO $db, array $cfg, array $body): void {
@@ -387,7 +633,7 @@ function handle_verify_otp(PDO $db, array $cfg, array $body): void {
     $otp = preg_replace('/\D+/', '', (string)($body['otp'] ?? ''));
 
     if ($email === '' || strlen($otp) !== 6) {
-        respond(400, ['ok' => false, 'error' => 'Vui lòng nhập đủ 6 chữ số mã OTP từ Gmail.']);
+        respond(400, ['ok' => false, 'error' => 'Vui lòng nhập đủ 6 chữ số mã OTP.']);
     }
 
     $stmt = $db->prepare('SELECT * FROM pending_otps WHERE email = ?');
@@ -406,10 +652,9 @@ function handle_verify_otp(PDO $db, array $cfg, array $body): void {
     }
     if (!hash_equals((string)$row['otp_code'], $otp)) {
         $db->prepare('UPDATE pending_otps SET attempts = attempts + 1 WHERE email = ?')->execute([$email]);
-        respond(401, ['ok' => false, 'error' => 'Mã OTP không chính xác. Vui lòng kiểm tra lại trong Gmail!']);
+        respond(401, ['ok' => false, 'error' => 'Mã OTP không chính xác. Vui lòng kiểm tra lại!']);
     }
 
-    // Kiểm tra lại username phòng trường hợp đăng ký trùng thời điểm
     $chkUser = $db->prepare('SELECT id FROM users WHERE username = ?');
     $chkUser->execute([$row['username']]);
     if ($chkUser->fetch()) {
@@ -426,7 +671,6 @@ function handle_verify_otp(PDO $db, array $cfg, array $body): void {
 
     $db->prepare('DELETE FROM pending_otps WHERE email = ?')->execute([$email]);
 
-    // Tự động tham gia nhóm Squad cộng đồng và kết bạn với SuperApp Official
     $db->prepare('INSERT OR IGNORE INTO chat_members (chat_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)')
         ->execute(['squad-global', $userId, 'member', $now]);
     $db->prepare('INSERT OR IGNORE INTO friendships (id, requester_id, addressee_id, status, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -537,9 +781,8 @@ function handle_search_users(PDO $db, array $user, string $q): void {
         ');
         $stmt->execute([$user['id'], $like, $like, $like, $clean]);
     }
-    $rows = $stmt->fetchAll();
     $results = [];
-    foreach ($rows as $row) {
+    foreach ($stmt->fetchAll() as $row) {
         $results[] = format_public_user($db, $row, (string)$user['id']);
     }
     respond(200, ['ok' => true, 'users' => $results]);
@@ -549,13 +792,12 @@ function handle_get_friends(PDO $db, array $user): void {
     $me = (string)$user['id'];
     $stmt = $db->prepare('SELECT * FROM friendships WHERE requester_id = ? OR addressee_id = ? ORDER BY created_at DESC');
     $stmt->execute([$me, $me]);
-    $rows = $stmt->fetchAll();
 
     $friends = [];
     $incoming = [];
     $outgoing = [];
 
-    foreach ($rows as $r) {
+    foreach ($stmt->fetchAll() as $r) {
         $otherId = $r['requester_id'] === $me ? $r['addressee_id'] : $r['requester_id'];
         $uStmt = $db->prepare('SELECT * FROM users WHERE id = ?');
         $uStmt->execute([$otherId]);
@@ -574,12 +816,7 @@ function handle_get_friends(PDO $db, array $user): void {
         }
     }
 
-    respond(200, [
-        'ok' => true,
-        'friends' => $friends,
-        'incoming' => $incoming,
-        'outgoing' => $outgoing,
-    ]);
+    respond(200, ['ok' => true, 'friends' => $friends, 'incoming' => $incoming, 'outgoing' => $outgoing]);
 }
 
 function handle_friend_request(PDO $db, array $user, array $body): void {
@@ -670,8 +907,7 @@ function handle_create_dm(PDO $db, array $user, array $body): void {
     if ($targetId === '' || $targetId === $me) {
         respond(400, ['ok' => false, 'error' => 'Người nhận không hợp lệ.']);
     }
-    $chatId = ensure_dm_chat($db, $me, $targetId);
-    respond(200, ['ok' => true, 'chat_id' => $chatId]);
+    respond(200, ['ok' => true, 'chat_id' => ensure_dm_chat($db, $me, $targetId)]);
 }
 
 function handle_create_group(PDO $db, array $user, array $body): void {
@@ -747,24 +983,15 @@ function handle_add_group_member(PDO $db, array $user, array $body): void {
 
 function handle_list_chats(PDO $db, array $user): void {
     $me = (string)$user['id'];
-    $stmt = $db->prepare('
-        SELECT c.*
-        FROM chats c
-        INNER JOIN chat_members cm ON cm.chat_id = c.id
-        WHERE cm.user_id = ?
-    ');
+    $stmt = $db->prepare('SELECT c.* FROM chats c INNER JOIN chat_members cm ON cm.chat_id = c.id WHERE cm.user_id = ?');
     $stmt->execute([$me]);
-    $rows = $stmt->fetchAll();
 
     $chats = [];
-    foreach ($rows as $c) {
+    foreach ($stmt->fetchAll() as $c) {
         $lastStmt = $db->prepare('
             SELECT m.content, m.image_url, m.created_at, u.display_name AS sender_name
-            FROM messages m
-            LEFT JOIN users u ON u.id = m.sender_id
-            WHERE m.chat_id = ?
-            ORDER BY m.created_at DESC
-            LIMIT 1
+            FROM messages m LEFT JOIN users u ON u.id = m.sender_id
+            WHERE m.chat_id = ? ORDER BY m.created_at DESC LIMIT 1
         ');
         $lastStmt->execute([$c['id']]);
         $last = $lastStmt->fetch();
@@ -780,13 +1007,7 @@ function handle_list_chats(PDO $db, array $user): void {
         $isOnline = true;
 
         if ((int)$c['is_group'] === 0) {
-            $pStmt = $db->prepare('
-                SELECT u.*
-                FROM chat_members cm
-                INNER JOIN users u ON u.id = cm.user_id
-                WHERE cm.chat_id = ? AND cm.user_id != ?
-                LIMIT 1
-            ');
+            $pStmt = $db->prepare('SELECT u.* FROM chat_members cm INNER JOIN users u ON u.id = cm.user_id WHERE cm.chat_id = ? AND cm.user_id != ? LIMIT 1');
             $pStmt->execute([$c['id'], $me]);
             if ($peer = $pStmt->fetch()) {
                 $name = (string)$peer['display_name'];
@@ -838,17 +1059,14 @@ function handle_get_messages(PDO $db, array $user, string $chatId, int $since): 
     $stmt = $db->prepare('
         SELECT m.id, m.chat_id, m.sender_id, m.content, m.image_url, m.reactions_json, m.created_at,
                u.display_name AS sender_name, u.username AS sender_username, u.avatar_url AS sender_avatar
-        FROM messages m
-        LEFT JOIN users u ON u.id = m.sender_id
+        FROM messages m LEFT JOIN users u ON u.id = m.sender_id
         WHERE m.chat_id = ? AND m.created_at >= ?
-        ORDER BY m.created_at ASC
-        LIMIT 200
+        ORDER BY m.created_at ASC LIMIT 200
     ');
     $stmt->execute([$chatId, $since]);
-    $rows = $stmt->fetchAll();
 
     $msgs = [];
-    foreach ($rows as $r) {
+    foreach ($stmt->fetchAll() as $r) {
         $reactions = json_decode((string)$r['reactions_json'], true);
         if (!is_array($reactions)) $reactions = [];
         $msgs[] = [
@@ -920,9 +1138,7 @@ function handle_react_message(PDO $db, array $user, array $body): void {
     $stmt = $db->prepare('SELECT reactions_json FROM messages WHERE id = ?');
     $stmt->execute([$msgId]);
     $row = $stmt->fetch();
-    if (!$row) {
-        respond(404, ['ok' => false, 'error' => 'Tin nhắn không tồn tại.']);
-    }
+    if (!$row) respond(404, ['ok' => false, 'error' => 'Tin nhắn không tồn tại.']);
 
     $reactions = json_decode((string)$row['reactions_json'], true);
     if (!is_array($reactions)) $reactions = [];
@@ -930,22 +1146,19 @@ function handle_react_message(PDO $db, array $user, array $body): void {
 
     $db->prepare('UPDATE messages SET reactions_json = ? WHERE id = ?')
         ->execute([json_encode($reactions, JSON_UNESCAPED_UNICODE), $msgId]);
-
     respond(200, ['ok' => true, 'reactions' => $reactions]);
 }
 
 // ============================================================================
-// SOCIAL FEED / MOMENTS (FACEBOOK + ZALO STYLE)
+// SOCIAL FEED / MOMENTS
 // ============================================================================
 
 function handle_get_posts(PDO $db, array $user): void {
     $me = (string)$user['id'];
     $rows = $db->query('
         SELECT p.*, u.display_name, u.username, u.avatar_url
-        FROM posts p
-        INNER JOIN users u ON u.id = p.author_id
-        ORDER BY p.created_at DESC
-        LIMIT 50
+        FROM posts p INNER JOIN users u ON u.id = p.author_id
+        ORDER BY p.created_at DESC LIMIT 50
     ')->fetchAll();
 
     $posts = [];
@@ -988,10 +1201,8 @@ function handle_create_post(PDO $db, array $cfg, string $uploadDir, array $user,
     }
 
     $id = 'post_' . bin2hex(random_bytes(7));
-    $now = time();
     $db->prepare('INSERT INTO posts (id, author_id, content, image_url, created_at) VALUES (?, ?, ?, ?, ?)')
-        ->execute([$id, $user['id'], mb_substr($content, 0, 2000), $imageUrl, $now]);
-
+        ->execute([$id, $user['id'], mb_substr($content, 0, 2000), $imageUrl, time()]);
     respond(200, ['ok' => true, 'post_id' => $id]);
 }
 
@@ -1013,13 +1224,7 @@ function handle_toggle_post_like(PDO $db, array $user, array $body): void {
 }
 
 function handle_get_post_comments(PDO $db, string $postId): void {
-    $stmt = $db->prepare('
-        SELECT c.*, u.display_name, u.username, u.avatar_url
-        FROM post_comments c
-        INNER JOIN users u ON u.id = c.author_id
-        WHERE c.post_id = ?
-        ORDER BY c.created_at ASC
-    ');
+    $stmt = $db->prepare('SELECT c.*, u.display_name, u.username, u.avatar_url FROM post_comments c INNER JOIN users u ON u.id = c.author_id WHERE c.post_id = ? ORDER BY c.created_at ASC');
     $stmt->execute([$postId]);
     $list = [];
     foreach ($stmt->fetchAll() as $r) {
@@ -1038,9 +1243,7 @@ function handle_get_post_comments(PDO $db, string $postId): void {
 function handle_add_post_comment(PDO $db, array $user, array $body): void {
     $postId = trim((string)($body['post_id'] ?? ''));
     $content = trim((string)($body['content'] ?? ''));
-    if ($postId === '' || $content === '') {
-        respond(400, ['ok' => false, 'error' => 'Bình luận không được để trống.']);
-    }
+    if ($postId === '' || $content === '') respond(400, ['ok' => false, 'error' => 'Bình luận không được để trống.']);
     $id = 'cmt_' . bin2hex(random_bytes(6));
     $db->prepare('INSERT INTO post_comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)')
         ->execute([$id, $postId, $user['id'], mb_substr($content, 0, 500), time()]);
@@ -1048,7 +1251,7 @@ function handle_add_post_comment(PDO $db, array $user, array $body): void {
 }
 
 // ============================================================================
-// CALL SIGNALING (REAL RINGING BETWEEN 2 IPHONES VIA CALLKIT)
+// CALL SIGNALING
 // ============================================================================
 
 function handle_call_signal(PDO $db, array $user, array $body): void {
@@ -1070,7 +1273,6 @@ function handle_call_signal(PDO $db, array $user, array $body): void {
         $db->prepare('UPDATE call_signals SET status = ?, updated_at = ? WHERE id = ?')
             ->execute([$action, time(), $callId]);
     }
-
     respond(200, ['ok' => true, 'call_id' => $callId, 'status' => $action]);
 }
 
@@ -1079,11 +1281,9 @@ function handle_call_poll(PDO $db, array $user): void {
     $cutoff = time() - 45;
     $stmt = $db->prepare("
         SELECT cs.*, u.display_name AS caller_name, u.username AS caller_username
-        FROM call_signals cs
-        INNER JOIN users u ON u.id = cs.caller_id
+        FROM call_signals cs INNER JOIN users u ON u.id = cs.caller_id
         WHERE cs.callee_id = ? AND cs.status = 'ringing' AND cs.updated_at >= ?
-        ORDER BY cs.updated_at DESC
-        LIMIT 1
+        ORDER BY cs.updated_at DESC LIMIT 1
     ");
     $stmt->execute([$me, $cutoff]);
     $incoming = $stmt->fetch();
@@ -1102,7 +1302,7 @@ function handle_call_poll(PDO $db, array $user): void {
 }
 
 // ============================================================================
-// TIKTOK LIVE FEED / SEARCH / LINK RESOLVER PROXY
+// TIKTOK LIVE FEED / SEARCH / RESOLVE / COMMENTS
 // ============================================================================
 
 function handle_tiktok_feed(string $cacheDir, string $region, int $count): void {
@@ -1137,11 +1337,8 @@ function handle_tiktok_feed(string $cacheDir, string $region, int $count): void 
 }
 
 function handle_tiktok_search(string $q, int $count): void {
-    if ($q === '') {
-        respond(400, ['ok' => false, 'error' => 'Nhập từ khoá hoặc #hashtag để tìm video TikTok.']);
-    }
-    $url = 'https://www.tikwm.com/api/feed/search?keywords=' . urlencode($q) . "&count={$count}";
-    $raw = http_get_json($url);
+    if ($q === '') respond(400, ['ok' => false, 'error' => 'Nhập từ khoá hoặc #hashtag để tìm video TikTok.']);
+    $raw = http_get_json('https://www.tikwm.com/api/feed/search?keywords=' . urlencode($q) . "&count={$count}");
     $videos = [];
     $list = $raw['data']['videos'] ?? [];
     if (is_array($list)) {
@@ -1155,24 +1352,96 @@ function handle_tiktok_search(string $q, int $count): void {
 
 function handle_tiktok_resolve(string $tiktokUrl): void {
     if ($tiktokUrl === '' || stripos($tiktokUrl, 'tiktok') === false) {
-        respond(400, ['ok' => false, 'error' => 'Vui lòng dán link TikTok hợp lệ (tiktok.com hoặc vt.tiktok.com).']);
+        respond(400, ['ok' => false, 'error' => 'Vui lòng dán link TikTok hợp lệ.']);
     }
     $raw = http_get_json('https://www.tikwm.com/api/?url=' . urlencode($tiktokUrl) . '&hd=1');
-    $video = (is_array($raw) && isset($raw['data']) && is_array($raw['data']))
-        ? normalize_tikwm_video($raw['data'])
-        : null;
-    if (!$video) {
-        respond(404, ['ok' => false, 'error' => 'Không trích xuất được video từ link TikTok này. Hãy thử link công khai khác!']);
-    }
+    $video = (is_array($raw) && isset($raw['data']) && is_array($raw['data'])) ? normalize_tikwm_video($raw['data']) : null;
+    if (!$video) respond(404, ['ok' => false, 'error' => 'Không trích xuất được video từ link TikTok này.']);
     respond(200, ['ok' => true, 'video' => $video]);
+}
+
+function handle_get_tiktok_comments(PDO $db, string $videoId): void {
+    if ($videoId === '') respond(200, ['ok' => true, 'comments' => []]);
+    $rawId = preg_replace('/^tt_/', '', $videoId);
+
+    // 1. Lấy bình luận từ thành viên SuperApp đã đăng trên server
+    $stmt = $db->prepare('SELECT * FROM tiktok_comments WHERE video_id = ? OR video_id = ? ORDER BY created_at DESC LIMIT 50');
+    $stmt->execute([$videoId, $rawId]);
+    $merged = [];
+    foreach ($stmt->fetchAll() as $r) {
+        $merged[] = [
+            'id' => (string)$r['id'],
+            'author_name' => (string)$r['author_name'],
+            'author_username' => (string)$r['author_username'],
+            'author_avatar' => (string)$r['author_avatar'],
+            'content' => (string)$r['content'],
+            'likes_count' => (int)$r['likes_count'],
+            'timestamp' => (int)$r['created_at'],
+            'source' => 'superapp',
+        ];
+    }
+
+    // 2. Lấy thêm bình luận thật từ TikTok (TikWM comment/list)
+    if (ctype_digit($rawId)) {
+        $raw = http_get_json("https://www.tikwm.com/api/comment/list?url={$rawId}&count=25");
+        $list = $raw['data']['comments'] ?? [];
+        if (is_array($list)) {
+            foreach ($list as $c) {
+                $u = is_array($c['user'] ?? null) ? $c['user'] : [];
+                $avatar = (string)($u['avatar'] ?? '');
+                if (str_starts_with($avatar, '/')) $avatar = 'https://www.tikwm.com' . $avatar;
+                $merged[] = [
+                    'id' => 'ttc_' . (string)($c['id'] ?? bin2hex(random_bytes(4))),
+                    'author_name' => (string)($u['nickname'] ?? $u['unique_id'] ?? 'Người dùng TikTok'),
+                    'author_username' => (string)($u['unique_id'] ?? 'tiktok'),
+                    'author_avatar' => $avatar,
+                    'content' => (string)($c['text'] ?? ''),
+                    'likes_count' => (int)($c['digg_count'] ?? 0),
+                    'timestamp' => (int)($c['create_time'] ?? time()),
+                    'source' => 'tiktok',
+                ];
+            }
+        }
+    }
+
+    respond(200, ['ok' => true, 'comments' => $merged]);
+}
+
+function handle_post_tiktok_comment(PDO $db, ?array $user, array $body): void {
+    $videoId = trim((string)($body['video_id'] ?? ''));
+    $content = trim((string)($body['content'] ?? ''));
+    if ($videoId === '' || $content === '') {
+        respond(400, ['ok' => false, 'error' => 'Nhập nội dung bình luận.']);
+    }
+
+    $authorName = $user ? (string)$user['display_name'] : trim((string)($body['author_name'] ?? 'Thành viên SuperApp'));
+    $authorUser = $user ? (string)$user['username'] : 'superapp_guest';
+    $authorAvatar = $user ? (string)$user['avatar_url'] : '';
+    $id = 'ttsc_' . bin2hex(random_bytes(6));
+    $now = time();
+
+    $db->prepare('INSERT INTO tiktok_comments (id, video_id, author_name, author_username, author_avatar, content, likes_count, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)')
+        ->execute([$id, $videoId, $authorName, $authorUser, $authorAvatar, mb_substr($content, 0, 500), $now]);
+
+    respond(200, [
+        'ok' => true,
+        'comment' => [
+            'id' => $id,
+            'author_name' => $authorName,
+            'author_username' => $authorUser,
+            'author_avatar' => $authorAvatar,
+            'content' => $content,
+            'likes_count' => 1,
+            'timestamp' => $now,
+            'source' => 'superapp',
+        ],
+    ]);
 }
 
 function normalize_tikwm_video(array $item): ?array {
     $play = (string)($item['hdplay'] ?? $item['play'] ?? $item['wmplay'] ?? '');
     if ($play === '') return null;
-    if (str_starts_with($play, '/')) {
-        $play = 'https://www.tikwm.com' . $play;
-    }
+    if (str_starts_with($play, '/')) $play = 'https://www.tikwm.com' . $play;
     $cover = (string)($item['cover'] ?? $item['origin_cover'] ?? '');
     if (str_starts_with($cover, '/')) $cover = 'https://www.tikwm.com' . $cover;
 
@@ -1209,24 +1478,11 @@ function fallback_tiktok_videos(): array {
             'author_username' => '@tuandat.rust',
             'author_name' => 'SuperApp Rust Engine',
             'author_avatar' => '',
-            'title' => 'Lõi Rust pre-fetch video vào đĩa — vuốt mượt 0ms (dự phòng khi TikTok API tạm bận)!',
+            'title' => 'Lõi Rust pre-fetch video vào đĩa — vuốt mượt 0ms!',
             'music_title' => 'Âm thanh gốc - SuperApp VN',
             'likes_count' => 1842,
             'comments_count' => 94,
             'shares_count' => 210,
-        ],
-        [
-            'id' => 'tt_fallback_02',
-            'play_url' => 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
-            'cover_url' => '',
-            'author_username' => '@gaming_voice_vn',
-            'author_name' => 'Squad Gaming Voice',
-            'author_avatar' => '',
-            'title' => 'Tự động dừng tải video nền ngay khi bật cuộc gọi CallKit / Gaming Voice Mode 20kbps!',
-            'music_title' => 'Esports Synth Mix',
-            'likes_count' => 1120,
-            'comments_count' => 47,
-            'shares_count' => 88,
         ],
     ];
 }
@@ -1248,7 +1504,7 @@ function http_get_json(string $url): ?array {
 }
 
 // ============================================================================
-// HELPERS: AUTH TOKEN, IMAGE UPLOAD, ROUTING, FORMATTERS
+// HELPERS: AUTH TOKEN, ADMIN TOKEN, IMAGE UPLOAD, ROUTING, FORMATTERS
 // ============================================================================
 
 function resolve_route(): string {
@@ -1265,54 +1521,71 @@ function resolve_route(): string {
     return rtrim($uriPath, '/') ?: '/';
 }
 
-function make_token(array $cfg, string $userId): string {
-    $secret = (string)($cfg['APP_SECRET'] ?? 'superapp_default_secret');
-    $exp = time() + 86400 * 30; // 30 ngày
-    $payload = rtrim(strtr(base64_encode(json_encode(['uid' => $userId, 'exp' => $exp])), '+/', '-_'), '=');
-    $sig = rtrim(strtr(base64_encode(hash_hmac('sha256', $payload, $secret, true)), '+/', '-_'), '=');
-    return $payload . '.' . $sig;
-}
-
-function require_auth(PDO $db, array $cfg): array {
+function get_bearer_token(): string {
     $hdr = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
     if ($hdr === '' && function_exists('apache_request_headers')) {
         $all = apache_request_headers();
         $hdr = $all['Authorization'] ?? $all['authorization'] ?? '';
     }
-    if (!preg_match('/Bearer\s+(\S+)/i', (string)$hdr, $m)) {
-        respond(401, ['ok' => false, 'error' => 'Vui lòng đăng nhập để sử dụng tính năng này.']);
-    }
-    $parts = explode('.', $m[1]);
-    if (count($parts) !== 2) {
-        respond(401, ['ok' => false, 'error' => 'Phiên đăng nhập không hợp lệ.']);
-    }
-    $secret = (string)($cfg['APP_SECRET'] ?? 'superapp_default_secret');
-    $expectedSig = rtrim(strtr(base64_encode(hash_hmac('sha256', $parts[0], $secret, true)), '+/', '-_'), '=');
-    if (!hash_equals($expectedSig, $parts[1])) {
-        respond(401, ['ok' => false, 'error' => 'Chữ ký phiên đăng nhập không hợp lệ.']);
-    }
-    $data = json_decode((string)base64_decode(strtr($parts[0], '-_', '+/')), true);
-    if (!is_array($data) || empty($data['uid']) || ((int)($data['exp'] ?? 0)) < time()) {
-        respond(401, ['ok' => false, 'error' => 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại!']);
-    }
+    return preg_match('/Bearer\s+(\S+)/i', (string)$hdr, $m) ? $m[1] : '';
+}
 
+function make_token(array $cfg, string $userId): string {
+    $secret = (string)($cfg['APP_SECRET'] ?? 'superapp_default_secret');
+    $exp = time() + 86400 * 30;
+    $payload = rtrim(strtr(base64_encode(json_encode(['uid' => $userId, 'exp' => $exp])), '+/', '-_'), '=');
+    $sig = rtrim(strtr(base64_encode(hash_hmac('sha256', $payload, $secret, true)), '+/', '-_'), '=');
+    return $payload . '.' . $sig;
+}
+
+function make_admin_token(array $cfg): string {
+    $secret = (string)($cfg['APP_SECRET'] ?? 'superapp_default_secret');
+    $exp = time() + 86400 * 7;
+    $payload = rtrim(strtr(base64_encode(json_encode(['role' => 'admin', 'exp' => $exp])), '+/', '-_'), '=');
+    $sig = rtrim(strtr(base64_encode(hash_hmac('sha256', $payload, $secret, true)), '+/', '-_'), '=');
+    return $payload . '.' . $sig;
+}
+
+function require_admin(array $cfg): void {
+    $token = get_bearer_token();
+    $parts = explode('.', $token);
+    if (count($parts) !== 2) respond(401, ['ok' => false, 'error' => 'Cần đăng nhập Quản trị viên.']);
+    $secret = (string)($cfg['APP_SECRET'] ?? 'superapp_default_secret');
+    $expected = rtrim(strtr(base64_encode(hash_hmac('sha256', $parts[0], $secret, true)), '+/', '-_'), '=');
+    if (!hash_equals($expected, $parts[1])) respond(401, ['ok' => false, 'error' => 'Phiên quản trị không hợp lệ.']);
+    $data = json_decode((string)base64_decode(strtr($parts[0], '-_', '+/')), true);
+    if (!is_array($data) || ($data['role'] ?? '') !== 'admin' || ((int)($data['exp'] ?? 0)) < time()) {
+        respond(401, ['ok' => false, 'error' => 'Phiên quản trị đã hết hạn. Hãy đăng nhập lại!']);
+    }
+}
+
+function try_auth(PDO $db, array $cfg): ?array {
+    $token = get_bearer_token();
+    $parts = explode('.', $token);
+    if (count($parts) !== 2) return null;
+    $secret = (string)($cfg['APP_SECRET'] ?? 'superapp_default_secret');
+    $expected = rtrim(strtr(base64_encode(hash_hmac('sha256', $parts[0], $secret, true)), '+/', '-_'), '=');
+    if (!hash_equals($expected, $parts[1])) return null;
+    $data = json_decode((string)base64_decode(strtr($parts[0], '-_', '+/')), true);
+    if (!is_array($data) || empty($data['uid']) || ((int)($data['exp'] ?? 0)) < time()) return null;
     $stmt = $db->prepare('SELECT * FROM users WHERE id = ?');
     $stmt->execute([$data['uid']]);
-    $user = $stmt->fetch();
-    if (!$user) {
-        respond(401, ['ok' => false, 'error' => 'Tài khoản không còn tồn tại.']);
-    }
-    $db->prepare('UPDATE users SET last_seen = ? WHERE id = ?')->execute([time(), $user['id']]);
-    $user['last_seen'] = time();
-    return $user;
+    $u = $stmt->fetch();
+    return $u ?: null;
+}
+
+function require_auth(PDO $db, array $cfg): array {
+    $u = try_auth($db, $cfg);
+    if (!$u) respond(401, ['ok' => false, 'error' => 'Vui lòng đăng nhập để sử dụng tính năng này.']);
+    $db->prepare('UPDATE users SET last_seen = ? WHERE id = ?')->execute([time(), $u['id']]);
+    $u['last_seen'] = time();
+    return $u;
 }
 
 function save_base64_image(array $cfg, string $uploadDir, string $folder, string $b64): ?string {
     $clean = preg_replace('#^data:image/\w+;base64,#i', '', trim($b64));
     $bin = base64_decode((string)$clean, true);
-    if ($bin === false || strlen($bin) < 32 || strlen($bin) > 4 * 1024 * 1024) {
-        return null;
-    }
+    if ($bin === false || strlen($bin) < 32 || strlen($bin) > 4 * 1024 * 1024) return null;
     $info = @getimagesizefromstring($bin);
     if (!$info) return null;
     $ext = match ($info['mime'] ?? '') {
@@ -1321,10 +1594,7 @@ function save_base64_image(array $cfg, string $uploadDir, string $folder, string
         default => 'jpg',
     };
     $file = bin2hex(random_bytes(10)) . '.' . $ext;
-    $path = "{$uploadDir}/{$folder}/{$file}";
-    if (@file_put_contents($path, $bin) === false) {
-        return null;
-    }
+    if (@file_put_contents("{$uploadDir}/{$folder}/{$file}", $bin) === false) return null;
     $baseUrl = rtrim((string)($cfg['PUBLIC_BASE_URL'] ?? 'https://nexusaivn.site/superapp-api'), '/');
     return "{$baseUrl}/uploads/{$folder}/{$file}";
 }
