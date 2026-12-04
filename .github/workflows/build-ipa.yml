@@ -6,9 +6,38 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-ios-ipa:
-    runs-on: macos-latest
+  verify-rust-core:
+    name: Verify Rust Core & UniFFI Swift Bindings (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
 
+      - name: Cài đặt Rust Stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Bộ nhớ đệm Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+
+      - name: Chạy Unit Test Rust Core (SQLite WAL, Gaming Mode, Video Cache)
+        working-directory: ./rust-core
+        run: cargo test
+
+      - name: Kiểm tra sinh mã Swift UniFFI từ core.udl
+        working-directory: ./rust-core
+        run: |
+          mkdir -p ../ios-app/Generated
+          cargo run --bin uniffi-bindgen -- generate src/core.udl \
+            --language swift \
+            --out-dir ../ios-app/Generated
+          ls -la ../ios-app/Generated
+          head -n 40 ../ios-app/Generated/super_app_core.swift
+
+  build-ios-ipa:
+    name: Build Unsigned iOS IPA (macOS Apple Silicon)
+    runs-on: macos-14
     steps:
       - name: 1. Checkout mã nguồn
         uses: actions/checkout@v4
@@ -45,8 +74,6 @@ jobs:
             --language swift \
             --out-dir ../ios-app/Generated
 
-          # Tách riêng C Header + module.modulemap vào thư mục dành cho XCFramework
-          # để tránh xung đột duplicate modulemap trong XcodeGen target
           cp ../ios-app/Generated/super_app_coreFFI.h target/ios-headers/
           cp ../ios-app/Generated/super_app_coreFFI.modulemap target/ios-headers/module.modulemap
           rm -f ../ios-app/Generated/super_app_coreFFI.h ../ios-app/Generated/super_app_coreFFI.modulemap
