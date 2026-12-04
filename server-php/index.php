@@ -48,7 +48,7 @@ try {
     if ($method === 'GET' && ($route === '/' || $route === '/health')) {
         $usersCount = (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
         $groupsCount = (int)$db->query('SELECT COUNT(*) FROM chats WHERE is_group = 1')->fetchColumn();
-        $hasRealMail = (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
+        $hasRealMail = !empty($cfg['BREVO_API_KEY']) || !empty($cfg['RESEND_API_KEY']) || !empty($cfg['GMAIL_SCRIPT_URL']) || (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS']));
         $useHostingMail = !empty($cfg['USE_HOSTING_MAIL']);
         $smtpReady = $hasRealMail || $useHostingMail;
         respond(200, [
@@ -56,7 +56,7 @@ try {
             'service' => 'SuperApp VN Backend v2.1 (PHP 8 + SQLite WAL)',
             'smtp_ready' => $smtpReady,
             'real_gmail_ready' => $hasRealMail,
-            'mail_mode' => !empty($cfg['GMAIL_SCRIPT_URL']) ? 'gmail-https-relay' : ((!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) ? 'smtp' : ($useHostingMail ? 'hosting-mail' : 'dev-fallback')),
+            'mail_mode' => !empty($cfg['GMAIL_SCRIPT_URL']) ? 'gmail-https-relay' : (!empty($cfg['BREVO_API_KEY']) ? 'brevo-https-443' : (!empty($cfg['RESEND_API_KEY']) ? 'resend-https-443' : ((!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) ? 'smtp' : 'dev-fallback'))),
             'from_email' => (string)($cfg['FROM_EMAIL'] ?? 'noreply@nexusaivn.site'),
             'dev_otp_fallback' => !empty($cfg['DEV_OTP_FALLBACK']),
             'users' => $usersCount,
@@ -82,7 +82,7 @@ try {
     // ========================================================================
     if ($method === 'GET' && $route === '/admin/status') {
         $adminHash = get_setting($db, 'admin_password_hash');
-        $hasRealMail = (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS'])) || !empty($cfg['GMAIL_SCRIPT_URL']);
+        $hasRealMail = !empty($cfg['BREVO_API_KEY']) || !empty($cfg['RESEND_API_KEY']) || !empty($cfg['GMAIL_SCRIPT_URL']) || (!empty($cfg['SMTP_USER']) && !empty($cfg['SMTP_PASS']));
         $smtpReady = $hasRealMail || !empty($cfg['USE_HOSTING_MAIL']);
         respond(200, [
             'ok' => true,
@@ -505,6 +505,8 @@ function handle_admin_dashboard(PDO $db, array $cfg): void {
             'smtp_from_name' => (string)($cfg['SMTP_FROM_NAME'] ?? 'SuperApp VN'),
             'gmail_script_url' => (string)($cfg['GMAIL_SCRIPT_URL'] ?? ''),
             'gmail_script_key' => (string)($cfg['GMAIL_SCRIPT_KEY'] ?? 'SUPERAPP_GMAIL_RELAY_KEY'),
+            'has_brevo_key' => !empty($cfg['BREVO_API_KEY']),
+            'has_resend_key' => !empty($cfg['RESEND_API_KEY']),
             'dev_otp_fallback' => !empty($cfg['DEV_OTP_FALLBACK']),
             'public_base_url' => (string)($cfg['PUBLIC_BASE_URL'] ?? 'https://nexusaivn.site/superapp-api'),
         ],
@@ -545,6 +547,12 @@ function handle_admin_save_settings(PDO $db, array $cfg, string $cfgPath, array 
     }
     if (array_key_exists('gmail_script_key', $body)) {
         $newCfg['GMAIL_SCRIPT_KEY'] = trim((string)$body['gmail_script_key']);
+    }
+    if (!empty($body['brevo_api_key'])) {
+        $newCfg['BREVO_API_KEY'] = trim((string)$body['brevo_api_key']);
+    }
+    if (!empty($body['resend_api_key'])) {
+        $newCfg['RESEND_API_KEY'] = trim((string)$body['resend_api_key']);
     }
     if (array_key_exists('dev_otp_fallback', $body)) {
         $newCfg['DEV_OTP_FALLBACK'] = !empty($body['dev_otp_fallback']);

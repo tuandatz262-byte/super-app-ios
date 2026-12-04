@@ -72,6 +72,73 @@ HTML;
         $errors[] = 'Relay: ' . ($err ?: "HTTP {$code}");
     }
 
+    // 1b. Brevo HTTP API (cổng HTTPS 443 — 300 email miễn phí/ngày gửi tới mọi Gmail, không cần DNS!)
+    $brevoKey = trim((string)($cfg['BREVO_API_KEY'] ?? ''));
+    if ($brevoKey !== '') {
+        $senderEmail = trim((string)($cfg['SMTP_USER'] ?? '')) ?: $fromEmail;
+        $payload = json_encode([
+            'sender' => ['name' => $fromName, 'email' => $senderEmail],
+            'to' => [['email' => $toEmail, 'name' => $displayName ?: $toEmail]],
+            'subject' => $subject,
+            'htmlContent' => $html,
+        ], JSON_UNESCAPED_UNICODE);
+
+        $ch = curl_init('https://api.brevo.com/v3/smtp/email');
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $payload,
+            CURLOPT_HTTPHEADER => [
+                'api-key: ' . $brevoKey,
+                'Content-Type: application/json',
+                'Accept: application/json',
+            ],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 12,
+        ]);
+        $resp = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $err = curl_error($ch);
+        curl_close($ch);
+
+        if ($resp !== false && $code >= 200 && $code < 300) {
+            return ['ok' => true, 'transport' => "brevo-https-443({$senderEmail})", 'from' => $senderEmail];
+        }
+        $errors[] = 'Brevo API: ' . ($err ?: "HTTP {$code} " . mb_substr((string)$resp, 0, 160));
+    }
+
+    // 1c. Resend HTTP API (cổng HTTPS 443 — 3,000 email miễn phí/tháng)
+    $resendKey = trim((string)($cfg['RESEND_API_KEY'] ?? ''));
+    if ($resendKey !== '') {
+        $resendFrom = str_contains($fromEmail, '@nexusaivn.site') ? 'SuperApp VN <onboarding@resend.dev>' : "{$fromName} <{$fromEmail}>";
+        $payload = json_encode([
+            'from' => $resendFrom,
+            'to' => [$toEmail],
+            'subject' => $subject,
+            'html' => $html,
+        ], JSON_UNESCAPED_UNICODE);
+
+        $ch = curl_init('https://api.resend.com/emails');
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $payload,
+            CURLOPT_HTTPHEADER => [
+                'Authorization: Bearer ' . $resendKey,
+                'Content-Type: application/json',
+            ],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 12,
+        ]);
+        $resp = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $err = curl_error($ch);
+        curl_close($ch);
+
+        if ($resp !== false && $code >= 200 && $code < 300) {
+            return ['ok' => true, 'transport' => 'resend-https-443', 'from' => $resendFrom];
+        }
+        $errors[] = 'Resend API: ' . ($err ?: "HTTP {$code} " . mb_substr((string)$resp, 0, 160));
+    }
+
     // 2. SMTP xác thực (smtp.gmail.com hoặc mail.nexusaivn.site) nếu đã cấu hình user/pass
     $user = trim((string)($cfg['SMTP_USER'] ?? ''));
     $pass = preg_replace('/\s+/', '', (string)($cfg['SMTP_PASS'] ?? ''));

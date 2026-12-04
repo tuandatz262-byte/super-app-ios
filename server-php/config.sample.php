@@ -11,6 +11,8 @@ return [
     'SMTP_FROM_NAME' => 'SuperApp VN',
     'GMAIL_SCRIPT_URL' => '',
     'GMAIL_SCRIPT_KEY' => 'SUPERAPP_GMAIL_RELAY_KEY',
+    'BREVO_API_KEY' => '',
+    'RESEND_API_KEY' => '',
     'DEV_OTP_FALLBACK' => true,
     'PUBLIC_BASE_URL' => 'https://nexusaivn.site/superapp-api',
 ];
