@@ -213,6 +213,10 @@ final class MicLevelMonitor: ObservableObject {
 
     func start() {
         stop()
+        guard AVAudioSession.sharedInstance().recordPermission == .granted else {
+            DispatchQueue.main.async { self.level = 0.10 }
+            return
+        }
         let url = URL(fileURLWithPath: "/dev/null")
         let settings: [String: Any] = [
             AVFormatIDKey: Int(kAudioFormatAppleLossless),

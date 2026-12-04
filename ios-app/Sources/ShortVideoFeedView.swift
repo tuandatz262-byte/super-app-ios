@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 import UIKit
 
-/// Trình phát video toàn màn hình chuẩn TikTok (AVPlayerLayer `.resizeAspectFill`, không viền đen, không thanh điều khiển Apple che chữ).
+/// Trình phát video toàn màn hình chuẩn TikTok (AVPlayerLayer `.resizeAspectFill`, tràn kín 100% 4 cạnh không viền đen).
 private struct FullScreenAVPlayerView: UIViewRepresentable {
     let player: AVPlayer
 
@@ -36,7 +36,147 @@ private struct ActivityShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-/// Bộ điều khiển AVPlayer tách riêng theo vòng đời từng video TikTok — tự dùng Rust Disk Cache 0ms nếu có.
+/// Trình cuộn dọc chuẩn iOS (UIPageViewController .vertical) —
+/// KHÔNG dùng mẹo xoay TabView 90° nên tràn viền 100% không lệch trái/phải,
+/// và chỉ giữ đúng 1 AVPlayer hoạt động tại 1 thời điểm (chống tràn RAM văng app!).
+private final class ReelPageHostController: UIHostingController<AnyView> {
+    let videoID: String
+
+    init(videoID: String, rootView: AnyView) {
+        self.videoID = videoID
+        super.init(rootView: rootView)
+        view.backgroundColor = .black
+    }
+
+    @MainActor required dynamic init?(coder aDecoder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private struct VerticalTikTokPager: UIViewControllerRepresentable {
+    let videos: [TikTokVideo]
+    let isFeedActive: Bool
+    let isPausedBySheet: Bool
+    @Binding var activeVideoID: String
+    let onVideoBecameActive: (String) -> Void
+    let onOpenComments: (TikTokVideo) -> Void
+    let onShare: (TikTokVideo) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let pvc = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .vertical, options: nil)
+        pvc.view.backgroundColor = .black
+        pvc.dataSource = context.coordinator
+        pvc.delegate = context.coordinator
+
+        // Tắt tự động đẩy inset của UIScrollView bên trong -> video tràn khít 100% 4 cạnh không lệch 1 pixel!
+        for subview in pvc.view.subviews {
+            if let scrollView = subview as? UIScrollView {
+                scrollView.contentInsetAdjustmentBehavior = .never
+                scrollView.showsVerticalScrollIndicator = false
+                scrollView.showsHorizontalScrollIndicator = false
+            }
+        }
+
+        if let first = videos.first {
+            let page = context.coordinator.makePage(for: first)
+            pvc.setViewControllers([page], direction: .forward, animated: false)
+            DispatchQueue.main.async {
+                if self.activeVideoID != first.id {
+                    self.activeVideoID = first.id
+                }
+                self.onVideoBecameActive(first.id)
+            }
+        }
+        return pvc
+    }
+
+    func updateUIViewController(_ pvc: UIPageViewController, context: Context) {
+        context.coordinator.parent = self
+        guard !videos.isEmpty else { return }
+
+        let currentHost = pvc.viewControllers?.first as? ReelPageHostController
+        let currentID = currentHost?.videoID ?? ""
+
+        // 1. Reset nếu chưa có trang nào hoặc video hiện tại không còn trong danh sách (tìm kiếm / làm mới)
+        if currentHost == nil || !videos.contains(where: { $0.id == currentID }) {
+            let target = videos.first(where: { $0.id == activeVideoID }) ?? videos[0]
+            let page = context.coordinator.makePage(for: target)
+            pvc.setViewControllers([page], direction: .forward, animated: false)
+            DispatchQueue.main.async {
+                self.activeVideoID = target.id
+                self.onVideoBecameActive(target.id)
+            }
+        } else if !activeVideoID.isEmpty && activeVideoID != currentID,
+                  let jumpTarget = videos.first(where: { $0.id == activeVideoID }) {
+            // 2. Nhảy trực tiếp khi dán link TikTok HD mới vào đầu danh sách
+            let page = context.coordinator.makePage(for: jumpTarget)
+            pvc.setViewControllers([page], direction: .reverse, animated: false)
+        } else if let host = currentHost,
+                  let updatedVideo = videos.first(where: { $0.id == host.videoID }) {
+            // 3. Cập nhật trạng thái tab/sheet mà không giật khung hình
+            host.rootView = context.coordinator.makeCardView(for: updatedVideo)
+        }
+    }
+
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        var parent: VerticalTikTokPager
+
+        init(_ parent: VerticalTikTokPager) {
+            self.parent = parent
+        }
+
+        func makeCardView(for video: TikTokVideo) -> AnyView {
+            AnyView(
+                TikTokReelCard(
+                    video: video,
+                    isFeedActive: parent.isFeedActive,
+                    isPausedBySheet: parent.isPausedBySheet,
+                    activeVideoID: parent.activeVideoID,
+                    onOpenComments: { parent.onOpenComments(video) },
+                    onShare: { parent.onShare(video) }
+                )
+            )
+        }
+
+        func makePage(for video: TikTokVideo) -> ReelPageHostController {
+            ReelPageHostController(videoID: video.id, rootView: makeCardView(for: video))
+        }
+
+        func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
+            guard let host = viewController as? ReelPageHostController,
+                  let idx = parent.videos.firstIndex(where: { $0.id == host.videoID }),
+                  idx > 0 else { return nil }
+            return makePage(for: parent.videos[idx - 1])
+        }
+
+        func pageViewController(_ pageViewController: UIPageViewController, viewControllerAfter viewController: UIViewController) -> UIViewController? {
+            guard let host = viewController as? ReelPageHostController,
+                  let idx = parent.videos.firstIndex(where: { $0.id == host.videoID }),
+                  idx + 1 < parent.videos.count else { return nil }
+            return makePage(for: parent.videos[idx + 1])
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            didFinishAnimating finished: Bool,
+            previousViewControllers: [UIViewController],
+            transitionCompleted completed: Bool
+        ) {
+            guard completed, let currentHost = pageViewController.viewControllers?.first as? ReelPageHostController else { return }
+            let newID = currentHost.videoID
+            DispatchQueue.main.async {
+                self.parent.activeVideoID = newID
+                self.parent.onVideoBecameActive(newID)
+            }
+        }
+    }
+}
+
+/// Bộ điều khiển AVPlayer siêu tiết kiệm RAM — tự giải phóng hoàn toàn bộ giải mã GPU khi vuốt qua video khác.
 final class ReelPlayerController: ObservableObject {
     @Published var player: AVPlayer?
     @Published var isMuted: Bool = false
@@ -57,6 +197,7 @@ final class ReelPlayerController: ObservableObject {
 
         cleanup()
         let item = AVPlayerItem(url: targetURL)
+        item.preferredForwardBufferDuration = 3.0 // Giới hạn RAM đệm video chỉ 3 giây -> không bao giờ tràn RAM!
         let newPlayer = AVPlayer(playerItem: item)
         newPlayer.isMuted = isMuted
         newPlayer.automaticallyWaitsToMinimizeStalling = false
@@ -102,7 +243,9 @@ final class ReelPlayerController: ObservableObject {
             endObserver = nil
         }
         player?.pause()
+        player?.replaceCurrentItem(with: nil)
         player = nil
+        loadedURLString = ""
     }
 
     deinit {
@@ -110,19 +253,25 @@ final class ReelPlayerController: ObservableObject {
     }
 }
 
-/// Tab Video đấu trực tiếp nguồn TikTok (For You VN, Tìm kiếm, Dán link HD, Bình luận thật + Rust Disk Cache 0ms).
+/// Tab Video đấu trực tiếp nguồn TikTok (Sliding Window 20 -> +20 -> Xoá 20 cũ, giữ tối đa 50 video & <= 50MB đĩa).
 struct ShortVideoFeedView: View {
     let isTabActive: Bool
     @ObservedObject private var bridge = CoreBridge.shared
     @ObservedObject private var session = AppSessionStore.shared
 
-    @State private var currentIndex: Int = 0
+    @State private var activeVideoID: String = ""
     @State private var showSearchSheet = false
     @State private var searchQuery = ""
     @State private var pasteLinkText = ""
     @State private var resolveError = ""
     @State private var activeCommentsVideo: TikTokVideo?
     @State private var activeShareVideo: TikTokVideo?
+
+    private var currentPositionText: String {
+        guard !session.tiktokVideos.isEmpty else { return "0/0" }
+        let idx = session.tiktokVideos.firstIndex(where: { $0.id == activeVideoID }) ?? 0
+        return "\(idx + 1)/\(session.tiktokVideos.count)"
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -131,7 +280,7 @@ struct ShortVideoFeedView: View {
             if session.tiktokVideos.isEmpty {
                 VStack(spacing: 14) {
                     ProgressView().tint(.white)
-                    Text("Đang kết nối nguồn video TikTok VN...")
+                    Text("Đang tải 20 video TikTok VN đầu tiên...")
                         .font(.subheadline)
                         .foregroundColor(.white.opacity(0.85))
                     Button("Tải lại nguồn TikTok") {
@@ -146,48 +295,39 @@ struct ShortVideoFeedView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                // Chỉ bỏ safe-area cạnh trên để video tràn viền phía trên nhưng dừng gọn gàng đúng mép thanh 5 Tab phía dưới!
-                GeometryReader { geo in
-                    TabView(selection: $currentIndex) {
-                        ForEach(Array(session.tiktokVideos.enumerated()), id: \.element.id) { idx, video in
-                            TikTokReelCard(
-                                video: video,
-                                isActive: isTabActive && currentIndex == idx && !bridge.isInCall && activeCommentsVideo == nil,
-                                isCached: bridge.prefetchedVideoIDs.contains(video.id),
-                                onOpenComments: {
-                                    activeCommentsVideo = video
-                                },
-                                onShare: {
-                                    activeShareVideo = video
-                                }
-                            )
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .rotationEffect(.degrees(-90))
-                            .tag(idx)
-                        }
+                // Native UIPageViewController cuộn dọc tràn 100% 4 cạnh (dừng sát mép Tab Bar)
+                VerticalTikTokPager(
+                    videos: session.tiktokVideos,
+                    isFeedActive: isTabActive && !bridge.isInCall,
+                    isPausedBySheet: activeCommentsVideo != nil || activeShareVideo != nil || showSearchSheet,
+                    activeVideoID: $activeVideoID,
+                    onVideoBecameActive: { vidID in
+                        session.handleTikTokViewed(videoID: vidID)
+                    },
+                    onOpenComments: { vid in
+                        activeCommentsVideo = vid
+                    },
+                    onShare: { vid in
+                        activeShareVideo = vid
                     }
-                    .frame(width: geo.size.height, height: geo.size.width)
-                    .rotationEffect(.degrees(90), anchor: .topLeading)
-                    .offset(x: geo.size.width)
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                }
+                )
                 .ignoresSafeArea(.container, edges: .top)
             }
 
-            // Thanh trạng thái gọn gàng nằm đúng vùng an toàn phía dưới tai thỏ / Dynamic Island
-            HStack(spacing: 8) {
+            // Thanh điều khiển gọn phía trên (nằm chuẩn trong Safe Area dưới tai thỏ / Dynamic Island)
+            HStack(spacing: 7) {
                 HStack(spacing: 5) {
                     Image(systemName: "music.note.tv.fill")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                         .foregroundColor(.pink)
-                    Text(session.tiktokSourceLabel)
+                    Text("\(session.tiktokSourceLabel) · \(currentPositionText)")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundColor(.white)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color.black.opacity(0.55))
+                .background(Color.black.opacity(0.58))
                 .cornerRadius(14)
 
                 Spacer(minLength: 4)
@@ -203,7 +343,7 @@ struct ShortVideoFeedView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(Color.black.opacity(0.55))
+                .background(Color.black.opacity(0.58))
                 .cornerRadius(14)
 
                 Button {
@@ -213,13 +353,13 @@ struct ShortVideoFeedView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 32, height: 32)
-                        .background(Color.black.opacity(0.55))
+                        .background(Color.black.opacity(0.58))
                         .clipShape(Circle())
                 }
 
                 Button {
                     Task {
-                        currentIndex = 0
+                        activeVideoID = ""
                         await session.loadTikTokFeed()
                     }
                 } label: {
@@ -227,7 +367,7 @@ struct ShortVideoFeedView: View {
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 32, height: 32)
-                        .background(Color.black.opacity(0.55))
+                        .background(Color.black.opacity(0.58))
                         .clipShape(Circle())
                 }
             }
@@ -254,7 +394,7 @@ struct ShortVideoFeedView: View {
                         Button {
                             let q = searchQuery
                             showSearchSheet = false
-                            currentIndex = 0
+                            activeVideoID = ""
                             Task { await session.searchTikTok(keyword: q) }
                         } label: {
                             Label("Tìm kiếm trên TikTok", systemImage: "magnifyingglass")
@@ -267,7 +407,7 @@ struct ShortVideoFeedView: View {
                                     Button("#\(tag)") {
                                         searchQuery = tag
                                         showSearchSheet = false
-                                        currentIndex = 0
+                                        activeVideoID = ""
                                         Task { await session.searchTikTok(keyword: tag) }
                                     }
                                     .font(.caption.bold())
@@ -292,8 +432,8 @@ struct ShortVideoFeedView: View {
                             let raw = pasteLinkText
                             Task {
                                 do {
-                                    _ = try await session.resolveTikTokURL(raw)
-                                    currentIndex = 0
+                                    let resolved = try await session.resolveTikTokURL(raw)
+                                    activeVideoID = resolved.id
                                     pasteLinkText = ""
                                     showSearchSheet = false
                                 } catch {
@@ -312,7 +452,7 @@ struct ShortVideoFeedView: View {
                     Section {
                         Button("Quay lại luồng Đề xuất TikTok Việt Nam") {
                             showSearchSheet = false
-                            currentIndex = 0
+                            activeVideoID = ""
                             Task { await session.loadTikTokFeed(region: "VN") }
                         }
                     }
@@ -331,54 +471,87 @@ struct ShortVideoFeedView: View {
 
 private struct TikTokReelCard: View {
     let video: TikTokVideo
-    let isActive: Bool
-    let isCached: Bool
+    let isFeedActive: Bool
+    let isPausedBySheet: Bool
+    let activeVideoID: String
     let onOpenComments: () -> Void
     let onShare: () -> Void
 
+    @ObservedObject private var bridge = CoreBridge.shared
     @StateObject private var controller = ReelPlayerController()
     @State private var liked = false
     @State private var bookmarked = false
     @State private var showDoubleTapHeart = false
 
+    private var shouldOwnPlayer: Bool {
+        isFeedActive && (activeVideoID.isEmpty || activeVideoID == video.id)
+    }
+
+    private var shouldPlay: Bool {
+        shouldOwnPlayer && !isPausedBySheet
+    }
+
+    private var isCached: Bool {
+        bridge.prefetchedVideoIDs.contains(video.id) || controller.isPlayingLocalCache
+    }
+
     var body: some View {
         ZStack {
-            // 1. Video toàn màn hình không viền đen
-            if let player = controller.player {
-                FullScreenAVPlayerView(player: player)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        liked = true
-                        SoundEffectEngine.shared.playMessageSent()
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) {
-                            showDoubleTapHeart = true
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                            withAnimation(.easeOut(duration: 0.25)) {
-                                showDoubleTapHeart = false
+            // 1. Video & ảnh bìa tràn kín 100% 4 cạnh màn hình (clip chuẩn GeometryReader không bao giờ đẩy tràn chữ)
+            GeometryReader { geo in
+                ZStack {
+                    Color.black
+
+                    if let player = controller.player {
+                        FullScreenAVPlayerView(player: player)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                liked = true
+                                SoundEffectEngine.shared.playMessageSent()
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) {
+                                    showDoubleTapHeart = true
+                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                                    withAnimation(.easeOut(duration: 0.25)) {
+                                        showDoubleTapHeart = false
+                                    }
+                                }
+                            }
+                            .onTapGesture(count: 1) {
+                                controller.togglePlayPause()
+                            }
+                    } else {
+                        if let url = URL(string: video.coverUrl), !video.coverUrl.isEmpty {
+                            AsyncImage(url: url) { phase in
+                                if case .success(let image) = phase {
+                                    image
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: geo.size.width, height: geo.size.height)
+                                        .clipped()
+                                }
                             }
                         }
+                        if shouldOwnPlayer {
+                            ProgressView().tint(.white)
+                        }
                     }
-                    .onTapGesture(count: 1) {
-                        controller.togglePlayPause()
-                    }
-            } else {
-                Color.black
-                    .overlay(ProgressView().tint(.white))
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
             }
+            .ignoresSafeArea()
 
-            // Biểu tượng Pause ở giữa khi người dùng chạm tạm dừng
             if controller.isPausedByUser {
                 Image(systemName: "play.fill")
                     .font(.system(size: 56))
-                    .foregroundColor(.white.opacity(0.82))
+                    .foregroundColor(.white.opacity(0.84))
                     .shadow(radius: 10)
                     .allowsHitTesting(false)
             }
 
-            // Hiệu ứng tim khi chạm đúp kiểu TikTok
             if showDoubleTapHeart {
                 Image(systemName: "heart.fill")
                     .font(.system(size: 92))
@@ -388,38 +561,38 @@ private struct TikTokReelCard: View {
                     .allowsHitTesting(false)
             }
 
-            // 2. Lớp phủ mờ nhẹ chân màn hình để chữ luôn sắc nét, không che mặt giữa khung hình
+            // 2. Lớp phủ mờ nhẹ chân & đỉnh giúp chữ rõ nét
             VStack(spacing: 0) {
                 LinearGradient(
                     gradient: Gradient(colors: [Color.black.opacity(0.45), .clear]),
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 110)
+                .frame(height: 115)
 
                 Spacer()
 
                 LinearGradient(
-                    gradient: Gradient(colors: [.clear, Color.black.opacity(0.45), Color.black.opacity(0.84)]),
+                    gradient: Gradient(colors: [.clear, Color.black.opacity(0.48), Color.black.opacity(0.86)]),
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 260)
+                .frame(height: 265)
             }
+            .ignoresSafeArea()
             .allowsHitTesting(false)
 
-            // 3. Khung thông tin tác giả + Cột nút bên phải ghim chuẩn sát đáy màn hình kiểu TikTok
+            // 3. Nội dung tác giả + Cột nút bên phải ghim chuẩn sát đáy, padding cân đối 16pt hai bên
             VStack(spacing: 0) {
                 Spacer()
 
-                HStack(alignment: .bottom, spacing: 10) {
-                    // Cột trái: Badge + Tác giả + Caption + Nhạc nền
+                HStack(alignment: .bottom, spacing: 12) {
                     VStack(alignment: .leading, spacing: 7) {
-                        Text(isCached || controller.isPlayingLocalCache ? "RUST CACHE · 0MS" : "TIKTOK LIVE")
+                        Text(isCached ? "RUST CACHE · 0MS" : "TIKTOK LIVE")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background((isCached || controller.isPlayingLocalCache) ? Color.green.opacity(0.9) : Color.pink.opacity(0.9))
+                            .background(isCached ? Color.green.opacity(0.9) : Color.pink.opacity(0.9))
                             .foregroundColor(.white)
                             .cornerRadius(6)
 
@@ -433,7 +606,7 @@ private struct TikTokReelCard: View {
                                     .lineLimit(1)
                                 Text(video.authorUsername)
                                     .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(.white.opacity(0.82))
+                                    .foregroundColor(.white.opacity(0.84))
                                     .lineLimit(1)
                             }
                         }
@@ -454,14 +627,13 @@ private struct TikTokReelCard: View {
                                 .font(.system(size: 12))
                                 .lineLimit(1)
                         }
-                        .foregroundColor(.white.opacity(0.85))
+                        .foregroundColor(.white.opacity(0.86))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    // Cột phải: Tim, Bình luận (MỞ ĐƯỢC!), Lưu, Chia sẻ, Tắt/Bật loa
                     VStack(spacing: 16) {
                         reelActionButton(
-                            icon: liked ? "heart.fill" : "heart.fill",
+                            icon: "heart.fill",
                             color: liked ? .red : .white,
                             label: formatCompactNumber(video.likesCount + (liked ? 1 : 0))
                         ) {
@@ -503,25 +675,34 @@ private struct TikTokReelCard: View {
                     }
                     .frame(width: 56)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 16)
                 .padding(.bottom, 16)
             }
         }
         .onAppear {
-            controller.load(video: video)
-            controller.setActive(isActive)
-        }
-        .onChange(of: isActive) { active in
-            controller.setActive(active)
-        }
-        .onChange(of: isCached) { cached in
-            if cached && !controller.isPlayingLocalCache {
+            if shouldOwnPlayer {
                 controller.load(video: video)
-                controller.setActive(isActive)
+                controller.setActive(shouldPlay)
             }
         }
+        .onChange(of: shouldOwnPlayer) { owns in
+            if owns {
+                controller.load(video: video)
+                controller.setActive(shouldPlay)
+            } else {
+                // Rời tab hoặc chuyển video -> huỷ AVPlayer & bộ giải mã GPU ngay lập tức
+                controller.cleanup()
+            }
+        }
+        .onChange(of: shouldPlay) { active in
+            if active && controller.player == nil {
+                controller.load(video: video)
+            }
+            controller.setActive(active)
+        }
         .onDisappear {
-            controller.setActive(false)
+            // Giải phóng triệt để AVPlayer & bộ giải mã GPU ngay khi rời khỏi video -> 0% văng app do tràn RAM!
+            controller.cleanup()
         }
     }
 
@@ -629,7 +810,6 @@ private struct TikTokCommentsSheet: View {
 
                 Divider()
 
-                // Thanh nhập bình luận mới
                 HStack(spacing: 10) {
                     TextField("Thêm bình luận cho video này...", text: $draft)
                         .padding(.horizontal, 14)

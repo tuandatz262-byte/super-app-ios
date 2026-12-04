@@ -22,6 +22,14 @@ static IS_IN_CALL: AtomicBool = AtomicBool::new(false);
 static GAMING_MODE: AtomicBool = AtomicBool::new(false);
 static MIC_MUTED: AtomicBool = AtomicBool::new(false);
 static CAMERA_ENABLED: AtomicBool = AtomicBool::new(false);
+static PREFETCH_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct PrefetchRunGuard;
+impl Drop for PrefetchRunGuard {
+    fn drop(&mut self) {
+        PREFETCH_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -640,12 +648,24 @@ pub fn prefetch_video_queue(upcoming_videos: Vec<VideoItem>) {
     let Some(core) = CORE_INSTANCE.get() else {
         return;
     };
+    // Đảm bảo chỉ có đúng 1 luồng tải nền chạy tại 1 thời điểm -> chống chồng task gây tràn RAM!
+    if PREFETCH_RUNNING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
     let cache_dir = core.cache_dir.clone();
     let client = core.http_client.clone();
     let handler = Arc::clone(&core.handler);
 
     core.runtime.spawn(async move {
-        for video in upcoming_videos {
+        let _guard = PrefetchRunGuard;
+        const MAX_VIDEO_CACHE_BYTES: u64 = 8 * 1024 * 1024; // Tối đa 8 MB/video để cache nguyên vẹn mà không ngốn RAM
+
+        // Chỉ tải trước tối đa 3 video kế tiếp mỗi lượt để tiết kiệm RAM & băng thông
+        for video in upcoming_videos.into_iter().take(3) {
             // Dừng tải trước video ngay khi có cuộc gọi hoặc đang chơi game để không làm nhảy ping
             if IS_IN_CALL.load(Ordering::SeqCst) || GAMING_MODE.load(Ordering::SeqCst) {
                 break;
@@ -662,26 +682,62 @@ pub fn prefetch_video_queue(upcoming_videos: Vec<VideoItem>) {
                 }
             }
 
-            // Tải trọn hoặc 3MB đầu của video ngắn (MP4 faststart) ghi nguyên tử qua file .part
-            if let Ok(resp) = client
-                .get(&video.url)
-                .header("Range", "bytes=0-3145728")
-                .send()
-                .await
-            {
-                if resp.status().is_success() || resp.status().as_u16() == 206 {
-                    if let Ok(bytes) = resp.bytes().await {
-                        if !IS_IN_CALL.load(Ordering::SeqCst) && !GAMING_MODE.load(Ordering::SeqCst)
-                        {
-                            if let Ok(mut file) = tokio::fs::File::create(&tmp_path).await {
-                                if file.write_all(&bytes).await.is_ok() {
-                                    let _ = file.flush().await;
-                                    if tokio::fs::rename(&tmp_path, &file_path).await.is_ok() {
-                                        handler.on_video_prefetched(video.id.clone(), file_path);
-                                    }
+            // Stream từng mảnh nhỏ ghi thẳng ra đĩa (RAM dùng < 100 KB), không dùng resp.bytes() nạp cả file vào RAM!
+            if let Ok(mut resp) = client.get(&video.url).send().await {
+                if !resp.status().is_success() {
+                    continue;
+                }
+                if let Some(len) = resp.content_length() {
+                    if len > MAX_VIDEO_CACHE_BYTES {
+                        // Video quá nặng (>8MB) -> để AVPlayer phát trực tuyến HLS/Range, không lưu chiếm đĩa
+                        continue;
+                    }
+                }
+
+                if let Ok(mut file) = tokio::fs::File::create(&tmp_path).await {
+                    let mut written: u64 = 0;
+                    let mut aborted = false;
+
+                    loop {
+                        match resp.chunk().await {
+                            Ok(Some(chunk)) => {
+                                if IS_IN_CALL.load(Ordering::SeqCst)
+                                    || GAMING_MODE.load(Ordering::SeqCst)
+                                {
+                                    aborted = true;
+                                    break;
+                                }
+                                written = written.saturating_add(chunk.len() as u64);
+                                if written > MAX_VIDEO_CACHE_BYTES {
+                                    aborted = true;
+                                    break;
+                                }
+                                if file.write_all(&chunk).await.is_err() {
+                                    aborted = true;
+                                    break;
                                 }
                             }
+                            Ok(None) => break,
+                            Err(_) => {
+                                aborted = true;
+                                break;
+                            }
                         }
+                    }
+
+                    let flush_ok = !aborted && file.flush().await.is_ok();
+                    drop(file);
+
+                    if flush_ok && written > 64 * 1024 {
+                        if tokio::fs::rename(&tmp_path, &file_path).await.is_ok() {
+                            handler.on_video_prefetched(video.id.clone(), file_path);
+                            // Tự động xoá video cũ nhất để giữ bộ nhớ đệm đĩa luôn <= 50 MB
+                            let _ = clear_old_video_cache(50);
+                        } else {
+                            let _ = tokio::fs::remove_file(&tmp_path).await;
+                        }
+                    } else {
+                        let _ = tokio::fs::remove_file(&tmp_path).await;
                     }
                 }
             }

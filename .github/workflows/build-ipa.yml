@@ -133,16 +133,16 @@ jobs:
           path: build/SuperApp-Unsigned.ipa
           retention-days: 30
 
-      - name: 11. Phát hành link tải trực tiếp .IPA lên GitHub Release v2.1.0
+      - name: 11. Phát hành link tải trực tiếp .IPA lên GitHub Release v2.2.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.1.0"
+          TAG="v2.2.0"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" build/SuperApp-Unsigned.ipa --clobber -R "${{ github.repository }}"
           else
             gh release create "$TAG" build/SuperApp-Unsigned.ipa \
               -R "${{ github.repository }}" \
-              --title "SuperApp iOS v2.1.0 — Fix TikTok Fullscreen + Comments + Form Chữ + Admin Web" \
-              --notes "Bản dựng v2.1.0: Sửa toàn bộ form chữ & bố cục TikTok tràn viền, mở bình luận TikTok thật + gửi bình luận mới, kết nối trực tiếp Admin & API tại https://nexusaivn.site."
+              --title "SuperApp iOS v2.2.0 — Anti-Crash OOM Fix + Fullscreen Native TikTok + Sliding Window 20/50" \
+              --notes "Bản dựng v2.2.0: Sửa dứt điểm lỗi văng app (chỉ giữ 1 AVPlayer hoạt động + giải phóng GPU ngay khi vuốt), thay bằng UIPageViewController cuộn dọc tràn 100% 4 cạnh không lệch mép, và cơ chế xem 20 -> tải thêm 20 -> tự xoá 20 cũ giữ tối đa 50 video & <= 50MB đĩa."
           fi
