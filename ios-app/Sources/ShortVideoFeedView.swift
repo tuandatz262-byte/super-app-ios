@@ -136,8 +136,8 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
                     isFeedActive: parent.isFeedActive,
                     isPausedBySheet: parent.isPausedBySheet,
                     activeVideoID: parent.activeVideoID,
-                    onOpenComments: { parent.onOpenComments(video) },
-                    onShare: { parent.onShare(video) }
+                    onOpenComments: { [weak self] in self?.parent.onOpenComments(video) },
+                    onShare: { [weak self] in self?.parent.onShare(video) }
                 )
             )
         }
