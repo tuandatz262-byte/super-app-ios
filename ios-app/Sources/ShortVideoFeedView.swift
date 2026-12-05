@@ -36,8 +36,8 @@ private struct ActivityShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-/// Động cơ phát ĐỘC NHẤT 1 AVPlayer toàn ứng dụng —
-/// Huỷ triệt để item & âm thanh video cũ NGAY LẬP TỨC khi vuốt sang video khác -> 0% lọt âm thanh, 0% tràn RAM!
+/// Động cơ phát ĐỘC NHẤT 1 AVPlayer có tiếng + 1 Standby Player nạp sẵn khung hình đầu (tắt tiếng 100%) —
+/// Chuyển video 0ms mượt như lụa, 0% lọt âm thanh video cũ, tự động chống khựng mạng từ xa!
 @MainActor
 final class TikTokSinglePlayerEngine: ObservableObject {
     static let shared = TikTokSinglePlayerEngine()
@@ -49,10 +49,13 @@ final class TikTokSinglePlayerEngine: ObservableObject {
     @Published private(set) var isPlayingLocalCache: Bool = false
 
     private var endObserver: NSObjectProtocol?
+    private var standbyPlayer: AVPlayer?
+    private var standbyVideoID: String = ""
+    private var standbyIsLocal: Bool = false
 
     private init() {}
 
-    func activate(video: TikTokVideo, shouldPlay: Bool) {
+    func activate(video: TikTokVideo, nextVideo: TikTokVideo? = nil, shouldPlay: Bool) {
         if activeVideoID == video.id, let existing = player {
             existing.isMuted = isMuted
             if shouldPlay && !isPausedByUser {
@@ -60,13 +63,32 @@ final class TikTokSinglePlayerEngine: ObservableObject {
             } else {
                 existing.pause()
             }
+            prewarm(nextVideo: nextVideo)
             return
         }
 
-        // Dừng & giải phóng tuyệt đối video trước khi nạp video mới
-        stopAndRelease()
+        // Dừng & giải phóng tuyệt đối video đang phát trước đó (0% lọt âm thanh)
+        releaseActivePlayerOnly()
         activeVideoID = video.id
         isPausedByUser = false
+
+        // Nếu video kế tiếp đã được nạp sẵn trong Standby Player -> thăng cấp lên phát ngay lập tức 0ms!
+        if standbyVideoID == video.id, let ready = standbyPlayer, let readyItem = ready.currentItem {
+            let promotedLocal = standbyIsLocal
+            standbyPlayer = nil
+            standbyVideoID = ""
+            standbyIsLocal = false
+
+            ready.isMuted = isMuted
+            attachLoopObserver(to: readyItem, player: ready)
+            self.isPlayingLocalCache = promotedLocal
+            self.player = ready
+            if shouldPlay {
+                ready.play()
+            }
+            prewarm(nextVideo: nextVideo)
+            return
+        }
 
         let resolvedPath = getCachedVideoPath(videoId: video.id, remoteUrl: video.playUrl)
         let isLocal = resolvedPath.hasPrefix("/")
@@ -74,25 +96,58 @@ final class TikTokSinglePlayerEngine: ObservableObject {
         guard let targetURL = url else { return }
 
         let item = AVPlayerItem(url: targetURL)
-        item.preferredForwardBufferDuration = 3.0 // Giới hạn bộ đệm RAM video 3 giây
+        // Video cache đĩa Rust phát tức thì 0ms; video mạng từ xa đệm thông minh 5s chống giật khung hình!
+        item.preferredForwardBufferDuration = isLocal ? 2.5 : 5.0
         let newPlayer = AVPlayer(playerItem: item)
         newPlayer.isMuted = isMuted
-        newPlayer.automaticallyWaitsToMinimizeStalling = false
+        newPlayer.automaticallyWaitsToMinimizeStalling = !isLocal
 
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak newPlayer] _ in
-            newPlayer?.seek(to: .zero)
-            newPlayer?.play()
-        }
+        attachLoopObserver(to: item, player: newPlayer)
 
         self.isPlayingLocalCache = isLocal
         self.player = newPlayer
         if shouldPlay {
             newPlayer.play()
         }
+        prewarm(nextVideo: nextVideo)
+    }
+
+    private func attachLoopObserver(to item: AVPlayerItem, player targetPlayer: AVPlayer) {
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak targetPlayer] _ in
+            targetPlayer?.seek(to: .zero)
+            targetPlayer?.play()
+        }
+    }
+
+    /// Nạp sẵn khung hình đầu của video kế tiếp ở chế độ tắt tiếng & tạm dừng (0% âm thanh, vuốt tới là chạy ngay).
+    func prewarm(nextVideo: TikTokVideo?) {
+        guard let next = nextVideo, next.id != activeVideoID else {
+            releaseStandbyPlayer()
+            return
+        }
+        if standbyVideoID == next.id, standbyPlayer != nil {
+            return
+        }
+        releaseStandbyPlayer()
+
+        let resolvedPath = getCachedVideoPath(videoId: next.id, remoteUrl: next.playUrl)
+        let isLocal = resolvedPath.hasPrefix("/")
+        guard let nextURL = isLocal ? URL(fileURLWithPath: resolvedPath) : URL(string: resolvedPath) else { return }
+
+        let nextItem = AVPlayerItem(url: nextURL)
+        nextItem.preferredForwardBufferDuration = 2.0
+        let warmPlayer = AVPlayer(playerItem: nextItem)
+        warmPlayer.isMuted = true
+        warmPlayer.automaticallyWaitsToMinimizeStalling = !isLocal
+        warmPlayer.pause()
+
+        standbyPlayer = warmPlayer
+        standbyVideoID = next.id
+        standbyIsLocal = isLocal
     }
 
     func pauseCurrent() {
@@ -121,7 +176,7 @@ final class TikTokSinglePlayerEngine: ObservableObject {
         player?.isMuted = isMuted
     }
 
-    func stopAndRelease() {
+    private func releaseActivePlayerOnly() {
         if let obs = endObserver {
             NotificationCenter.default.removeObserver(obs)
             endObserver = nil
@@ -131,6 +186,19 @@ final class TikTokSinglePlayerEngine: ObservableObject {
         player = nil
         activeVideoID = ""
         isPlayingLocalCache = false
+    }
+
+    private func releaseStandbyPlayer() {
+        standbyPlayer?.pause()
+        standbyPlayer?.replaceCurrentItem(with: nil)
+        standbyPlayer = nil
+        standbyVideoID = ""
+        standbyIsLocal = false
+    }
+
+    func stopAndRelease() {
+        releaseActivePlayerOnly()
+        releaseStandbyPlayer()
     }
 }
 
@@ -149,9 +217,9 @@ private final class ReelPageHostController: UIHostingController<AnyView> {
     }
 }
 
-/// Trình cuộn dọc chuẩn iOS (UIPageViewController .vertical) chống nhảy ngược về video đầu:
+/// Trình cuộn dọc chuẩn iOS (UIPageViewController .vertical) chống nhảy ngược về video đầu & mở khoá cuộn vô tận:
 /// - Không bao giờ tự setViewControllers ngược lại khi đang tải ngầm +20 video hay cập nhật cache Rust.
-/// - Tắt âm thanh video cũ ngay khi bắt đầu kéo (`willTransitionTo`) và phát video mới chuẩn xác khi vuốt xong (`didFinishAnimating`).
+/// - Khi người dùng chạm đáy mà lô video mới vừa nối thêm xong -> tự làm tươi biên dưới của UIPageViewController để vuốt tiếp mượt mà!
 private struct VerticalTikTokPager: UIViewControllerRepresentable {
     let videos: [TikTokVideo]
     let isFeedActive: Bool
@@ -162,6 +230,11 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
     let onVideoBecameActive: (String) -> Void
     let onOpenComments: (TikTokVideo) -> Void
     let onShare: (TikTokVideo) -> Void
+
+    private func nextVideo(after id: String) -> TikTokVideo? {
+        guard let idx = videos.firstIndex(where: { $0.id == id }), idx + 1 < videos.count else { return nil }
+        return videos[idx + 1]
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -186,7 +259,11 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
             context.coordinator.currentVideoID = first.id
             pvc.setViewControllers([page], direction: .forward, animated: false)
             if isFeedActive && !isPausedBySheet {
-                TikTokSinglePlayerEngine.shared.activate(video: first, shouldPlay: true)
+                TikTokSinglePlayerEngine.shared.activate(
+                    video: first,
+                    nextVideo: videos.count > 1 ? videos[1] : nil,
+                    shouldPlay: true
+                )
             }
             DispatchQueue.main.async {
                 self.activeVideoID = first.id
@@ -206,15 +283,20 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
         let currentHost = pvc.viewControllers?.first as? ReelPageHostController
         let currentID = currentHost?.videoID ?? ""
 
-        // 1. Nhảy tường minh khi dán link TikTok HD mới (chỉ chạy đúng 1 lần theo jumpNonce)
+        // 1. Nhảy tường minh khi dán link TikTok HD mới hoặc bấm nút Tải tiếp ở cuối trang
         if jumpNonce != context.coordinator.lastHandledJumpNonce,
            !jumpTargetID.isEmpty,
            let jumpTarget = videos.first(where: { $0.id == jumpTargetID }) {
             context.coordinator.lastHandledJumpNonce = jumpNonce
             context.coordinator.currentVideoID = jumpTarget.id
+            context.coordinator.wasAtEndBoundary = false
             let page = context.coordinator.makePage(for: jumpTarget)
-            pvc.setViewControllers([page], direction: .reverse, animated: false)
-            TikTokSinglePlayerEngine.shared.activate(video: jumpTarget, shouldPlay: isFeedActive && !isPausedBySheet)
+            pvc.setViewControllers([page], direction: .forward, animated: false)
+            TikTokSinglePlayerEngine.shared.activate(
+                video: jumpTarget,
+                nextVideo: nextVideo(after: jumpTarget.id),
+                shouldPlay: isFeedActive && !isPausedBySheet
+            )
             DispatchQueue.main.async {
                 self.activeVideoID = jumpTarget.id
                 self.onVideoBecameActive(jumpTarget.id)
@@ -222,14 +304,19 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
             return
         }
 
-        // 2. Chỉ đặt lại trang đầu khi chưa có trang nào HOẶC danh sách video vừa bị đổi hẳn (tìm kiếm / bấm tải lại)
+        // 2. Chỉ đặt lại trang khi chưa có trang nào HOẶC danh sách video vừa bị đổi hẳn (tìm kiếm / bấm tải lại)
         if currentHost == nil || !videos.contains(where: { $0.id == currentID }) {
             let target = videos.first(where: { $0.id == context.coordinator.currentVideoID }) ?? videos[0]
             context.coordinator.currentVideoID = target.id
+            context.coordinator.wasAtEndBoundary = false
             let page = context.coordinator.makePage(for: target)
             pvc.setViewControllers([page], direction: .forward, animated: false)
             if isFeedActive && !isPausedBySheet {
-                TikTokSinglePlayerEngine.shared.activate(video: target, shouldPlay: true)
+                TikTokSinglePlayerEngine.shared.activate(
+                    video: target,
+                    nextVideo: nextVideo(after: target.id),
+                    shouldPlay: true
+                )
             } else {
                 TikTokSinglePlayerEngine.shared.stopAndRelease()
             }
@@ -240,13 +327,28 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
             return
         }
 
-        // 3. Đồng bộ trạng thái phát/tắt khi đổi tab hoặc mở hộp thoại (KHÔNG bao giờ reset vị trí trang!)
+        // 2b. Nếu người dùng từng chạm video cuối cùng (khi UIKit đã cache viewControllerAfter = nil),
+        // ngay khi lô +20 video mới vừa về -> làm tươi neighbor cache trên chính host hiện tại để vuốt xuống tiếp không khựng!
+        if let host = currentHost,
+           context.coordinator.wasAtEndBoundary,
+           !context.coordinator.isTransitioning,
+           let idx = videos.firstIndex(where: { $0.id == host.videoID }),
+           idx + 1 < videos.count {
+            context.coordinator.wasAtEndBoundary = false
+            pvc.setViewControllers([host], direction: .forward, animated: false)
+        }
+
+        // 3. Đồng bộ trạng thái phát/tắt & nạp sẵn Standby Player cho video kế tiếp
         if !isFeedActive {
             TikTokSinglePlayerEngine.shared.stopAndRelease()
         } else if isPausedBySheet {
             TikTokSinglePlayerEngine.shared.pauseCurrent()
         } else if let currentVideo = videos.first(where: { $0.id == currentID }) {
-            TikTokSinglePlayerEngine.shared.activate(video: currentVideo, shouldPlay: true)
+            TikTokSinglePlayerEngine.shared.activate(
+                video: currentVideo,
+                nextVideo: nextVideo(after: currentVideo.id),
+                shouldPlay: true
+            )
         }
     }
 
@@ -254,6 +356,8 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
         var parent: VerticalTikTokPager
         var currentVideoID: String = ""
         var lastHandledJumpNonce: Int = 0
+        var wasAtEndBoundary: Bool = false
+        var isTransitioning: Bool = false
 
         init(_ parent: VerticalTikTokPager) {
             self.parent = parent
@@ -282,8 +386,14 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
 
         func pageViewController(_ pageViewController: UIPageViewController, viewControllerAfter viewController: UIViewController) -> UIViewController? {
             guard let host = viewController as? ReelPageHostController,
-                  let idx = parent.videos.firstIndex(where: { $0.id == host.videoID }),
-                  idx + 1 < parent.videos.count else { return nil }
+                  let idx = parent.videos.firstIndex(where: { $0.id == host.videoID }) else { return nil }
+            guard idx + 1 < parent.videos.count else {
+                wasAtEndBoundary = true
+                Task { @MainActor in
+                    await AppSessionStore.shared.appendNextTikTokBatch(region: "VN", forceRoom: true)
+                }
+                return nil
+            }
             return makePage(for: parent.videos[idx + 1])
         }
 
@@ -291,6 +401,7 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
             _ pageViewController: UIPageViewController,
             willTransitionTo pendingViewControllers: [UIViewController]
         ) {
+            isTransitioning = true
             // Tắt tiếng video hiện tại ngay khi người dùng vừa bắt đầu kéo tay -> triệt tiêu 100% lọt âm thanh!
             Task { @MainActor in
                 TikTokSinglePlayerEngine.shared.pauseCurrent()
@@ -303,6 +414,7 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
             previousViewControllers: [UIViewController],
             transitionCompleted completed: Bool
         ) {
+            isTransitioning = false
             let shouldPlay = parent.isFeedActive && !parent.isPausedBySheet
             guard completed,
                   let currentHost = pageViewController.viewControllers?.first as? ReelPageHostController,
@@ -315,8 +427,12 @@ private struct VerticalTikTokPager: UIViewControllerRepresentable {
             }
 
             currentVideoID = vid.id
+            let nextVid = parent.nextVideo(after: vid.id)
+            if nextVid == nil {
+                wasAtEndBoundary = true
+            }
             Task { @MainActor [weak self] in
-                TikTokSinglePlayerEngine.shared.activate(video: vid, shouldPlay: shouldPlay)
+                TikTokSinglePlayerEngine.shared.activate(video: vid, nextVideo: nextVid, shouldPlay: shouldPlay)
                 self?.parent.activeVideoID = vid.id
                 self?.parent.onVideoBecameActive(vid.id)
             }
@@ -386,6 +502,45 @@ struct ShortVideoFeedView: View {
                     }
                 )
                 .ignoresSafeArea(.container, edges: .top)
+
+                // Pill tải thêm không chặn thao tác (hiện khi đang nối lô mới hoặc khi đang ở video cuối)
+                let isAtLast = session.tiktokVideos.last?.id == activeVideoID
+                if session.isFetchingMoreTikTok || isAtLast {
+                    VStack {
+                        Spacer()
+                        Button {
+                            Task {
+                                let oldLastID = session.tiktokVideos.last?.id
+                                await session.appendNextTikTokBatch(region: "VN", forceRoom: true)
+                                if let oldLastID,
+                                   let i = session.tiktokVideos.firstIndex(where: { $0.id == oldLastID }),
+                                   i + 1 < session.tiktokVideos.count,
+                                   activeVideoID == oldLastID {
+                                    jumpTargetID = session.tiktokVideos[i + 1].id
+                                    jumpNonce += 1
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if session.isFetchingMoreTikTok {
+                                    ProgressView().tint(.white).scaleEffect(0.7)
+                                } else {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                }
+                                Text(session.isFetchingMoreTikTok ? "Đang tải thêm video..." : "Tải tiếp")
+                                    .font(.system(size: 12, weight: .bold))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.black.opacity(0.62))
+                            .cornerRadius(14)
+                        }
+                        .disabled(session.isFetchingMoreTikTok)
+                        .padding(.bottom, 96)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             }
 
             // Thanh điều khiển gọn phía trên (nằm chuẩn trong Safe Area dưới tai thỏ / Dynamic Island)

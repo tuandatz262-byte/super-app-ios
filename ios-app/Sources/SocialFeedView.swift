@@ -44,11 +44,11 @@ struct SocialFeedView: View {
                             Image(systemName: "sparkles.rectangle.stack.fill")
                                 .font(.system(size: 38))
                                 .foregroundColor(.orange)
-                            Text("Đăng nhập tài khoản Gmail để đăng bài, tải ảnh và tương tác với bạn bè!")
+                            Text("Đăng nhập bằng Số điện thoại / @username để đăng bài, tải ảnh và tương tác với bạn bè!")
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
-                            Button("Đăng nhập / Tạo tài khoản Gmail") {
+                            Button("Đăng nhập / Tạo tài khoản nhanh") {
                                 session.logout()
                             }
                             .font(.subheadline.bold())

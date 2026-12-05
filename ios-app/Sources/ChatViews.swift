@@ -271,7 +271,7 @@ struct CreateGroupSheet: View {
             Form {
                 if session.authToken.isEmpty {
                     Section {
-                        Text("Hãy đăng nhập tài khoản Gmail để tạo nhóm chat Cloud và mời bạn bè theo @username!")
+                        Text("Hãy đăng nhập bằng Số điện thoại hoặc @username để tạo nhóm chat Cloud và mời bạn bè!")
                             .font(.subheadline)
                             .foregroundColor(.orange)
                         Button("Chuyển tới Đăng nhập / Tạo tài khoản") {

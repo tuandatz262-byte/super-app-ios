@@ -52,6 +52,10 @@ public final class ApiClient {
     private final List<String> recentSeenTikTokIds = new ArrayList<>();
     private final int tikTokBatchSize = 20;
     private final int tikTokMaxWindowSize = 50;
+    private static final String[] VN_TOPICS = {
+            "vietnam", "xuhuong", "hai huoc", "nhac remix", "gaming", "du lich",
+            "am thuc", "cong nghe", "xe do", "bong da", "lien quan", "chill"
+    };
     private int tikTokFeedRound = 0;
     private volatile boolean isFetchingMoreTikTok = false;
 
@@ -727,7 +731,7 @@ public final class ApiClient {
                         if (onInitialLoaded != null) onInitialLoaded.run();
                         // Chỉ cập nhật bộ đếm nền — KHÔNG BAO GIỜ gọi lại onInitialLoaded làm reset về video đầu!
                         prefetchAround(0, onMetaUpdated);
-                        appendNextTikTokBatch(region, onMetaUpdated);
+                        mainHandler.postDelayed(() -> appendNextTikTokBatch(region, onMetaUpdated), 1300);
                     } else if (tiktokVideos.isEmpty()) {
                         Models.TikTokVideo demo = new Models.TikTokVideo();
                         demo.id = "reel_demo_01";
@@ -779,14 +783,30 @@ public final class ApiClient {
             localStore.prefetchUpcoming(new ArrayList<>(tiktokVideos.subList(start, end)), onUpdated);
         }
 
-        if (plan.shouldFetchMore) {
-            appendNextTikTokBatch("VN", onUpdated);
+        if (plan.shouldFetchMore || idx >= tiktokVideos.size() - 6) {
+            appendNextTikTokBatch("VN", idx >= tiktokVideos.size() - 4, onUpdated);
         }
         return idx;
     }
 
     public void appendNextTikTokBatch(String region, Runnable onUpdated) {
+        appendNextTikTokBatch(region, false, onUpdated);
+    }
+
+    public void appendNextTikTokBatch(String region, boolean forceRoom, Runnable onUpdated) {
         if (isFetchingMoreTikTok) return;
+        // Luôn mở chỗ trống khi cuộn sâu (tránh kẹt trần 50 video làm dừng tải tiếp)
+        if ((forceRoom || tiktokVideos.size() >= tikTokMaxWindowSize - 4) && tiktokVideos.size() > 20) {
+            Set<String> evicted = new HashSet<>();
+            List<String> seenAdd = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                String id = tiktokVideos.remove(0).id;
+                evicted.add(id);
+                seenAdd.add(id);
+            }
+            rememberSeenIds(seenAdd);
+            localStore.evictVideoIds(evicted);
+        }
         int roomLeft = tikTokMaxWindowSize - tiktokVideos.size();
         if (roomLeft <= 0) return;
 
@@ -797,18 +817,25 @@ public final class ApiClient {
 
         runAsync(() -> {
             try {
-                List<Models.TikTokVideo> incoming = fetchTikTokBatchSync(region, tikTokBatchSize);
+                List<Models.TikTokVideo> incoming = fetchTikTokBatchSync(region, tikTokBatchSize, round);
                 int freshCount = 0;
                 for (Models.TikTokVideo v : incoming) {
                     if (!knownSnapshot.contains(v.id)) freshCount++;
                 }
                 if (freshCount < Math.min(8, roomLeft)) {
-                    String[] topics = {"vietnam", "hai huoc", "nhac remix", "gaming", "du lich", "am thuc", "cong nghe", "xe do"};
-                    String topic = topics[round % topics.length];
-                    incoming.addAll(fetchDirectTikWmSearchSync(topic, tikTokBatchSize));
+                    String topic = VN_TOPICS[round % VN_TOPICS.length];
+                    int searchCursor = (round / VN_TOPICS.length) * 20;
+                    List<Models.TikTokVideo> extra = fetchDirectTikWmSearchSync(topic, tikTokBatchSize, searchCursor);
+                    if (extra.isEmpty()) {
+                        // TikWM giới hạn 1 req/giây -> nghỉ 1.1s rồi thử chủ đề kế tiếp
+                        try { Thread.sleep(1100); } catch (InterruptedException ignored) {}
+                        extra = fetchDirectTikWmSearchSync(VN_TOPICS[(round + 1) % VN_TOPICS.length], tikTokBatchSize, searchCursor);
+                    }
+                    incoming.addAll(extra);
                 }
 
                 mainHandler.post(() -> {
+                    isFetchingMoreTikTok = false;
                     int actualRoom = Math.max(0, tikTokMaxWindowSize - tiktokVideos.size());
                     int target = Math.min(tikTokBatchSize, actualRoom);
                     if (target <= 0) return;
@@ -840,11 +867,11 @@ public final class ApiClient {
                         List<String> ids = new ArrayList<>();
                         for (Models.TikTokVideo v : appended) ids.add(v.id);
                         rememberSeenIds(ids);
-                        if (onUpdated != null) onUpdated.run();
                     }
+                    if (onUpdated != null) onUpdated.run();
                 });
-            } finally {
-                isFetchingMoreTikTok = false;
+            } catch (Throwable t) {
+                mainHandler.post(() -> isFetchingMoreTikTok = false);
             }
         });
     }
@@ -991,9 +1018,10 @@ public final class ApiClient {
     }
 
     private void prefetchAround(int idx, Runnable onStats) {
-        if (tiktokVideos.isEmpty()) return;
-        int start = Math.max(0, idx);
-        int end = Math.min(tiktokVideos.size(), start + 3);
+        // Chỉ tải trước video KẾ TIẾP để nhường 100% băng thông cho video đang phát
+        int start = Math.min(tiktokVideos.size(), Math.max(0, idx + 1));
+        int end = Math.min(tiktokVideos.size(), start + 2);
+        if (start >= end) return;
         localStore.prefetchUpcoming(new ArrayList<>(tiktokVideos.subList(start, end)), onStats);
     }
 
@@ -1005,14 +1033,24 @@ public final class ApiClient {
     }
 
     private List<Models.TikTokVideo> fetchTikTokBatchSync(String region, int count) {
+        return fetchTikTokBatchSync(region, count, 0);
+    }
+
+    private List<Models.TikTokVideo> fetchTikTokBatchSync(String region, int count, int cursor) {
         try {
             Map<String, String> q = new HashMap<>();
             q.put("region", region);
             q.put("count", String.valueOf(count));
+            q.put("cursor", String.valueOf(cursor));
             JSONObject j = requestSync("GET", "/tiktok/feed", q, null, false);
             List<Models.TikTokVideo> list = Models.TikTokVideo.listFromJson(j.optJSONArray("videos"));
             if (!list.isEmpty()) return list;
         } catch (Exception ignored) {}
+        if (cursor > 0) {
+            List<Models.TikTokVideo> searched = fetchDirectTikWmSearchSync(
+                    VN_TOPICS[cursor % VN_TOPICS.length], count, (cursor / VN_TOPICS.length) * 20);
+            if (!searched.isEmpty()) return searched;
+        }
         return fetchDirectTikWmFeedSync(region, count);
     }
 
@@ -1033,10 +1071,14 @@ public final class ApiClient {
     }
 
     private List<Models.TikTokVideo> fetchDirectTikWmSearchSync(String keyword, int count) {
+        return fetchDirectTikWmSearchSync(keyword, count, 0);
+    }
+
+    private List<Models.TikTokVideo> fetchDirectTikWmSearchSync(String keyword, int count, int cursor) {
         List<Models.TikTokVideo> out = new ArrayList<>();
         try {
             String raw = httpGetSimple("https://www.tikwm.com/api/feed/search?keywords="
-                    + URLEncoder.encode(keyword, "UTF-8") + "&count=" + count);
+                    + URLEncoder.encode(keyword, "UTF-8") + "&count=" + count + "&cursor=" + Math.max(0, cursor));
             JSONObject root = new JSONObject(raw);
             JSONObject data = root.optJSONObject("data");
             JSONArray arr = data != null ? data.optJSONArray("videos") : null;

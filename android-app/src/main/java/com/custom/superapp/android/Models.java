@@ -317,6 +317,7 @@ public final class Models {
             if (item == null) return null;
             // Ưu tiên luồng play 720p mượt nhẹ hơn hdplay (giảm RAM/GPU, mở nhanh 3x)
             String play = item.optString("play", "");
+            if (play.isEmpty()) play = item.optString("wmplay", "");
             if (play.isEmpty()) play = item.optString("hdplay", "");
             if (play.isEmpty()) return null;
             if (play.startsWith("/")) play = "https://www.tikwm.com" + play;

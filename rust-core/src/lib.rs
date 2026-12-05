@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc, Mutex, OnceLock,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,6 +23,9 @@ static GAMING_MODE: AtomicBool = AtomicBool::new(false);
 static MIC_MUTED: AtomicBool = AtomicBool::new(false);
 static CAMERA_ENABLED: AtomicBool = AtomicBool::new(false);
 static PREFETCH_RUNNING: AtomicBool = AtomicBool::new(false);
+static PREFETCH_GEN: AtomicU64 = AtomicU64::new(0);
+static CACHED_FILE_COUNT: AtomicU32 = AtomicU32::new(0);
+static CACHED_TOTAL_BYTES: AtomicU64 = AtomicU64::new(0);
 
 struct PrefetchRunGuard;
 impl Drop for PrefetchRunGuard {
@@ -237,7 +240,9 @@ pub fn init_core(db_path: String, cache_dir: String, handler: Box<dyn AppEventHa
     init_schema_and_seed(&conn);
 
     let http_client = Client::builder()
-        .timeout(Duration::from_secs(18))
+        .user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148")
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(20))
         .build()
         .unwrap_or_else(|_| Client::new());
 
@@ -245,7 +250,7 @@ pub fn init_core(db_path: String, cache_dir: String, handler: Box<dyn AppEventHa
         runtime,
         db: Mutex::new(conn),
         db_path,
-        cache_dir,
+        cache_dir: cache_dir.clone(),
         handler: Arc::from(handler),
         http_client,
         outbound_tx: Mutex::new(None),
@@ -254,6 +259,8 @@ pub fn init_core(db_path: String, cache_dir: String, handler: Box<dyn AppEventHa
             is_video: false,
         }),
     });
+
+    refresh_atomic_cache_stats(&cache_dir);
 
     if CORE_INSTANCE.set(Arc::clone(&core)).is_ok() {
         core.handler
@@ -653,6 +660,28 @@ pub fn end_call() {
 
 // --- MODULE SHORT VIDEO PRE-FETCHER & LRU CACHE ---
 
+fn refresh_atomic_cache_stats(cache_dir: &str) {
+    let mut file_count = 0u32;
+    let mut total_bytes = 0u64;
+    if let Ok(entries) = fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.ends_with(".part") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    file_count += 1;
+                    total_bytes += meta.len();
+                }
+            }
+        }
+    }
+    CACHED_FILE_COUNT.store(file_count, Ordering::SeqCst);
+    CACHED_TOTAL_BYTES.store(total_bytes, Ordering::SeqCst);
+}
+
 pub fn get_cached_video_path(video_id: String, remote_url: String) -> String {
     if let Some(core) = CORE_INSTANCE.get() {
         let local_file = format!("{}/{}.mp4", core.cache_dir, sanitize_id(&video_id));
@@ -669,13 +698,13 @@ pub fn prefetch_video_queue(upcoming_videos: Vec<VideoItem>) {
     let Some(core) = CORE_INSTANCE.get() else {
         return;
     };
-    // Đảm bảo chỉ có đúng 1 luồng tải nền chạy tại 1 thời điểm -> chống chồng task gây tràn RAM!
-    if PREFETCH_RUNNING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    if upcoming_videos.is_empty() {
         return;
     }
+
+    // Tăng thế hệ tải trước: huỷ ngay lập tức luồng tải video cũ để dồn 100% băng thông cho video kế tiếp!
+    let my_gen = PREFETCH_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    PREFETCH_RUNNING.store(true, Ordering::SeqCst);
 
     let cache_dir = core.cache_dir.clone();
     let client = core.http_client.clone();
@@ -683,34 +712,37 @@ pub fn prefetch_video_queue(upcoming_videos: Vec<VideoItem>) {
 
     core.runtime.spawn(async move {
         let _guard = PrefetchRunGuard;
-        const MAX_VIDEO_CACHE_BYTES: u64 = 8 * 1024 * 1024; // Tối đa 8 MB/video để cache nguyên vẹn mà không ngốn RAM
+        const MAX_VIDEO_CACHE_BYTES: u64 = 15 * 1024 * 1024; // Đủ 100% cho chuẩn H.264 720p faststart (~1.5-5MB)
 
-        // Chỉ tải trước tối đa 3 video kế tiếp mỗi lượt để tiết kiệm RAM & băng thông
-        for video in upcoming_videos.into_iter().take(3) {
-            // Dừng tải trước video ngay khi có cuộc gọi hoặc đang chơi game để không làm nhảy ping
-            if IS_IN_CALL.load(Ordering::SeqCst) || GAMING_MODE.load(Ordering::SeqCst) {
+        for video in upcoming_videos.into_iter().take(2) {
+            if PREFETCH_GEN.load(Ordering::SeqCst) != my_gen
+                || IS_IN_CALL.load(Ordering::SeqCst)
+                || GAMING_MODE.load(Ordering::SeqCst)
+            {
                 break;
             }
 
             let safe_id = sanitize_id(&video.id);
             let file_path = format!("{}/{}.mp4", cache_dir, safe_id);
-            let tmp_path = format!("{}/{}.mp4.part", cache_dir, safe_id);
+            let tmp_path = format!("{}/{}.mp4.{}.part", cache_dir, safe_id, my_gen);
 
-            if let Ok(meta) = fs::metadata(&file_path) {
+            if let Ok(meta) = tokio::fs::metadata(&file_path).await {
                 if meta.len() > 64 * 1024 {
                     handler.on_video_prefetched(video.id.clone(), file_path);
                     continue;
                 }
             }
 
-            // Stream từng mảnh nhỏ ghi thẳng ra đĩa (RAM dùng < 100 KB), không dùng resp.bytes() nạp cả file vào RAM!
-            if let Ok(mut resp) = client.get(&video.url).send().await {
+            let req = client
+                .get(&video.url)
+                .header("Referer", "https://www.tiktok.com/");
+
+            if let Ok(mut resp) = req.send().await {
                 if !resp.status().is_success() {
                     continue;
                 }
                 if let Some(len) = resp.content_length() {
                     if len > MAX_VIDEO_CACHE_BYTES {
-                        // Video quá nặng (>8MB) -> để AVPlayer phát trực tuyến HLS/Range, không lưu chiếm đĩa
                         continue;
                     }
                 }
@@ -720,14 +752,15 @@ pub fn prefetch_video_queue(upcoming_videos: Vec<VideoItem>) {
                     let mut aborted = false;
 
                     loop {
+                        if PREFETCH_GEN.load(Ordering::SeqCst) != my_gen
+                            || IS_IN_CALL.load(Ordering::SeqCst)
+                            || GAMING_MODE.load(Ordering::SeqCst)
+                        {
+                            aborted = true;
+                            break;
+                        }
                         match resp.chunk().await {
                             Ok(Some(chunk)) => {
-                                if IS_IN_CALL.load(Ordering::SeqCst)
-                                    || GAMING_MODE.load(Ordering::SeqCst)
-                                {
-                                    aborted = true;
-                                    break;
-                                }
                                 written = written.saturating_add(chunk.len() as u64);
                                 if written > MAX_VIDEO_CACHE_BYTES {
                                     aborted = true;
@@ -751,9 +784,9 @@ pub fn prefetch_video_queue(upcoming_videos: Vec<VideoItem>) {
 
                     if flush_ok && written > 64 * 1024 {
                         if tokio::fs::rename(&tmp_path, &file_path).await.is_ok() {
-                            handler.on_video_prefetched(video.id.clone(), file_path);
-                            // Tự động xoá video cũ nhất để giữ bộ nhớ đệm đĩa luôn <= 50 MB
                             let _ = clear_old_video_cache(50);
+                            refresh_atomic_cache_stats(&cache_dir);
+                            handler.on_video_prefetched(video.id.clone(), file_path);
                         } else {
                             let _ = tokio::fs::remove_file(&tmp_path).await;
                         }
@@ -766,32 +799,12 @@ pub fn prefetch_video_queue(upcoming_videos: Vec<VideoItem>) {
     });
 }
 
+/// Đọc O(1) không khoá (0ns, không quét đĩa trên luồng UI chính -> chống khựng khung hình 120Hz tuyệt đối!).
 pub fn get_video_cache_stats() -> CacheStats {
     let paused = IS_IN_CALL.load(Ordering::SeqCst) || GAMING_MODE.load(Ordering::SeqCst);
-    let Some(core) = CORE_INSTANCE.get() else {
-        return CacheStats {
-            file_count: 0,
-            total_bytes: 0,
-            prefetch_paused: paused,
-        };
-    };
-
-    let mut file_count = 0u32;
-    let mut total_bytes = 0u64;
-    if let Ok(entries) = fs::read_dir(&core.cache_dir) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
-                    file_count += 1;
-                    total_bytes += meta.len();
-                }
-            }
-        }
-    }
-
     CacheStats {
-        file_count,
-        total_bytes,
+        file_count: CACHED_FILE_COUNT.load(Ordering::SeqCst),
+        total_bytes: CACHED_TOTAL_BYTES.load(Ordering::SeqCst),
         prefetch_paused: paused,
     }
 }
@@ -817,7 +830,6 @@ pub fn clear_old_video_cache(max_size_mb: u64) -> u64 {
         }
     }
 
-    // Xoá file cũ nhất trước cho đến khi dung lượng <= max_bytes (hoặc xoá sạch nếu max_size_mb == 0)
     files.sort_by_key(|(mtime, _, _)| *mtime);
     let mut freed = 0u64;
     for (_, len, path) in files {
@@ -828,6 +840,7 @@ pub fn clear_old_video_cache(max_size_mb: u64) -> u64 {
             freed += len;
         }
     }
+    refresh_atomic_cache_stats(&core.cache_dir);
     freed
 }
 
@@ -957,14 +970,15 @@ pub fn decrypt_local_note(cipher_hex: String, key: String) -> String {
     String::from_utf8(plain).unwrap_or_default()
 }
 
-/// Bộ lập kế hoạch hàng đợi video TikTok thống nhất 100% giữa iPhone & Android:
-/// Xem trước 20 -> tự tải +20 -> xem xong 20 đầu tự xoá 20 cũ, giữ tối đa 50 video.
+/// Bộ lập kế hoạch hàng đợi video TikTok v2.5.0 mượt vô hạn cho cả iPhone & Android:
+/// - Chỉ tải trước [idx + 1 .. idx + 3] để nhường 100% băng thông cho video đang phát!
+/// - Dọn cuốn chiếu 12 video cũ ngay khi qua mốc 16, không bao giờ kẹt ở đỉnh 20 hay 50!
 pub fn plan_video_window(total_count: u32, current_index: u32) -> WindowPlan {
-    const BATCH: u32 = 20;
-    const MAX_WINDOW: u32 = 50;
+    const EVICT_BATCH: u32 = 12;
+    const MAX_WINDOW: u32 = 48;
 
-    let evict = if current_index >= BATCH + 1 && total_count >= BATCH + 2 {
-        BATCH
+    let evict = if current_index >= 16 && total_count >= 24 {
+        EVICT_BATCH
     } else {
         0
     };
@@ -972,9 +986,9 @@ pub fn plan_video_window(total_count: u32, current_index: u32) -> WindowPlan {
     let adjusted_index = current_index.saturating_sub(evict);
 
     let should_fetch = remaining_total < MAX_WINDOW
-        && (remaining_total <= BATCH + 10 || adjusted_index + 8 >= remaining_total);
+        && (remaining_total <= 24 || adjusted_index + 10 >= remaining_total);
 
-    let prefetch_start = adjusted_index;
+    let prefetch_start = remaining_total.min(adjusted_index.saturating_add(1));
     let prefetch_end = remaining_total.min(adjusted_index.saturating_add(3));
 
     WindowPlan {
@@ -985,7 +999,7 @@ pub fn plan_video_window(total_count: u32, current_index: u32) -> WindowPlan {
     }
 }
 
-/// Thu thập chỉ số hiệu năng thời gian thực của lõi Rust Core v2.3.0.
+/// Thu thập chỉ số hiệu năng thời gian thực của lõi Rust Core v2.5.0 Official.
 pub fn get_engine_telemetry() -> EngineTelemetry {
     let stats = get_video_cache_stats();
     let mut db_size_kb = 0u64;
@@ -1004,7 +1018,7 @@ pub fn get_engine_telemetry() -> EngineTelemetry {
     }
 
     EngineTelemetry {
-        engine_version: "Rust Core v2.4.0 Official (WAL + LRU50 + E2E)".to_string(),
+        engine_version: "Rust Core v2.5.0 Official (0ms Prefetch + WAL + E2E)".to_string(),
         db_size_kb,
         total_local_messages: total_msgs,
         cache_file_count: stats.file_count,
@@ -1069,7 +1083,7 @@ mod android_jni {
         env: JniEnv,
         _cls: JClass,
     ) -> JString {
-        to_jstring(env, "Rust Core v2.4.0 Official (Native JNI · WAL + LRU50 + E2E)")
+        to_jstring(env, "Rust Core v2.5.0 Official (0ms Prefetch · WAL · E2E)")
     }
 
     #[no_mangle]
@@ -1168,20 +1182,23 @@ mod tests {
         end_call();
         assert!(!get_video_cache_stats().prefetch_paused);
 
-        // Cache eviction check
+        // Cache eviction + atomic refresh check
         let fake_mp4 = cache.join("sample.mp4");
         let _ = fs::write(&fake_mp4, vec![0u8; 128 * 1024]);
+        refresh_atomic_cache_stats(&cache.to_string_lossy());
         let stats = get_video_cache_stats();
         assert_eq!(stats.file_count, 1);
         let freed = clear_old_video_cache(0);
         assert_eq!(freed, 128 * 1024);
+        assert_eq!(get_video_cache_stats().file_count, 0);
 
-        // Vault, E2E cipher & 20/+20/50 sliding window planner checks
+        // Vault, E2E cipher & v2.5.0 non-competing sliding window planner checks
         assert!(get_api_base_url().ends_with("/superapp-api"));
         let sealed = encrypt_local_note("SuperAppVN".to_string(), "k".to_string());
         assert_eq!(decrypt_local_note(sealed, "k".to_string()), "SuperAppVN");
-        let plan = plan_video_window(40, 22);
-        assert_eq!(plan.evict_first_count, 20);
+        let plan = plan_video_window(30, 17);
+        assert_eq!(plan.evict_first_count, 12);
+        assert_eq!(plan.prefetch_start, 6);
         assert!(plan.should_fetch_more);
 
         let _ = fs::remove_dir_all(&tmp);

@@ -49,7 +49,7 @@ try {
         $ctrl = get_app_controls($db);
         respond(200, array_merge([
             'ok' => true,
-            'service' => 'SuperApp VN Cloud v2.4 Official (Rust Core + SQLite WAL)',
+            'service' => 'SuperApp VN Cloud v2.5 Official (Rust Core + SQLite WAL)',
             'auth_mode' => 'instant-phone',
             'users' => $usersCount,
             'groups' => $groupsCount,
@@ -193,14 +193,16 @@ try {
     // ========================================================================
     if ($method === 'GET' && $route === '/tiktok/feed') {
         $region = preg_replace('/[^A-Z]/', '', strtoupper((string)($_GET['region'] ?? 'VN'))) ?: 'VN';
-        $count = max(5, min(20, (int)($_GET['count'] ?? 12)));
-        handle_tiktok_feed($cacheDir, $region, $count);
+        $count = max(5, min(20, (int)($_GET['count'] ?? 20)));
+        $cursor = max(0, (int)($_GET['cursor'] ?? 0));
+        handle_tiktok_feed($cacheDir, $region, $count, $cursor);
     }
 
     if ($method === 'GET' && $route === '/tiktok/search') {
         $q = trim((string)($_GET['q'] ?? ''));
-        $count = max(5, min(20, (int)($_GET['count'] ?? 12)));
-        handle_tiktok_search($q, $count);
+        $count = max(5, min(20, (int)($_GET['count'] ?? 20)));
+        $cursor = max(0, (int)($_GET['cursor'] ?? 0));
+        handle_tiktok_search($q, $count, $cursor);
     }
 
     if ($method === 'POST' && $route === '/tiktok/resolve') {
@@ -497,9 +499,9 @@ function get_app_controls(PDO $db): array {
         'maintenance_mode' => get_setting($db, 'maintenance_mode') === '1',
         'maintenance_message' => get_setting($db, 'maintenance_message') ?: 'Hệ thống đang bảo trì nâng cấp, vui lòng quay lại sau ít phút!',
         'allow_registration' => get_setting($db, 'allow_registration') !== '0',
-        'app_version' => get_setting($db, 'app_version') ?: '2.4.0',
-        'apk_url' => get_setting($db, 'apk_url') ?: 'https://github.com/tuandatz262-byte/super-app-ios/raw/feat/super-app-v23/android-app/releases/SuperApp-VN-Android-v2.4.0.apk',
-        'ipa_url' => get_setting($db, 'ipa_url') ?: 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.4.0/SuperApp-Unsigned.ipa',
+        'app_version' => get_setting($db, 'app_version') ?: '2.5.0',
+        'apk_url' => get_setting($db, 'apk_url') ?: 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.5.0/SuperApp-VN-Android-v2.5.0.apk',
+        'ipa_url' => get_setting($db, 'ipa_url') ?: 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.5.0/SuperApp-Unsigned.ipa',
     ];
 }
 
@@ -1298,7 +1300,7 @@ function handle_get_messages(PDO $db, array $user, string $chatId, int $since): 
             'sender_avatar' => (string)($r['sender_avatar'] ?? ''),
             'content' => (string)$r['content'],
             'image_url' => (string)$r['image_url'],
-            'reactions' => $reactions,
+            'reactions' => (object)$reactions,
             'timestamp' => (int)$r['created_at'],
         ];
     }
@@ -1366,7 +1368,7 @@ function handle_react_message(PDO $db, array $user, array $body): void {
 
     $db->prepare('UPDATE messages SET reactions_json = ? WHERE id = ?')
         ->execute([json_encode($reactions, JSON_UNESCAPED_UNICODE), $msgId]);
-    respond(200, ['ok' => true, 'reactions' => $reactions]);
+    respond(200, ['ok' => true, 'reactions' => (object)$reactions]);
 }
 
 // ============================================================================
@@ -1525,14 +1527,21 @@ function handle_call_poll(PDO $db, array $user): void {
 // TIKTOK LIVE FEED / SEARCH / RESOLVE / COMMENTS
 // ============================================================================
 
-function handle_tiktok_feed(string $cacheDir, string $region, int $count): void {
-    $cacheFile = "{$cacheDir}/tiktok_feed_{$region}.json";
-    if (file_exists($cacheFile) && (time() - filemtime($cacheFile)) < 180) {
+function handle_tiktok_feed(string $cacheDir, string $region, int $count, int $cursor = 0): void {
+    $cacheFile = "{$cacheDir}/tiktok_feed_{$region}_v25.json";
+    // Chỉ dùng cache 60s cho trang đầu tiên (cursor == 0); khi lướt tiếp (cursor > 0) luôn tải lô video mới hoàn toàn!
+    if ($cursor === 0 && file_exists($cacheFile) && (time() - filemtime($cacheFile)) < 60) {
         $cached = json_decode((string)file_get_contents($cacheFile), true);
-        if (is_array($cached) && !empty($cached['videos']) && count($cached['videos']) >= 12) {
+        if (is_array($cached) && !empty($cached['videos']) && count($cached['videos']) >= 14) {
             respond(200, $cached);
         }
     }
+
+    $topics = [
+        'xu huong vietnam', 'hai huoc vietnam', 'nhac tre remix', 'lien quan mobile',
+        'am thuc duong pho', 'dance vietnam', 'cong nghe hay', 'review phim hay',
+        'bong da vietnam', 'thu cung dang yeu', 'du lich vietnam', 'xe dep vietnam',
+    ];
 
     $seen = [];
     $videos = [];
@@ -1548,13 +1557,16 @@ function handle_tiktok_feed(string $cacheDir, string $region, int $count): void 
         }
     };
 
-    $raw = http_get_json("https://www.tikwm.com/api/feed/list?region={$region}&count=" . max(20, $count));
-    $appendList($raw['data'] ?? []);
+    if ($cursor === 0) {
+        $raw = http_get_json("https://www.tikwm.com/api/feed/list?region={$region}&count=" . max(20, $count));
+        $appendList($raw['data'] ?? []);
+    }
 
-    if (count($videos) < 16) {
-        $topics = ['vietnam', 'hai huoc', 'nhac remix', 'gaming'];
-        $topic = $topics[time() % count($topics)];
-        $extra = http_get_json('https://www.tikwm.com/api/feed/search?keywords=' . urlencode($topic) . '&count=20');
+    if (count($videos) < 18) {
+        $idx = ($cursor > 0 ? ($cursor - 1) : (int)(time() / 60)) % count($topics);
+        $topic = $topics[$idx];
+        $searchCursor = (int)floor(max(0, $cursor - 1) / count($topics)) * 20;
+        $extra = http_get_json('https://www.tikwm.com/api/feed/search?keywords=' . urlencode($topic) . "&count=20&cursor={$searchCursor}");
         $appendList($extra['data']['videos'] ?? []);
     }
 
@@ -1564,16 +1576,16 @@ function handle_tiktok_feed(string $cacheDir, string $region, int $count): void 
         $videos = fallback_tiktok_videos();
     }
 
-    $payload = ['ok' => true, 'source' => $source, 'region' => $region, 'videos' => $videos];
-    if ($source === 'tiktok_live') {
+    $payload = ['ok' => true, 'source' => $source, 'region' => $region, 'cursor' => $cursor, 'videos' => $videos];
+    if ($cursor === 0 && $source === 'tiktok_live') {
         @file_put_contents($cacheFile, json_encode($payload, JSON_UNESCAPED_UNICODE));
     }
     respond(200, $payload);
 }
 
-function handle_tiktok_search(string $q, int $count): void {
+function handle_tiktok_search(string $q, int $count, int $cursor = 0): void {
     if ($q === '') respond(400, ['ok' => false, 'error' => 'Nhập từ khoá hoặc #hashtag để tìm video TikTok.']);
-    $raw = http_get_json('https://www.tikwm.com/api/feed/search?keywords=' . urlencode($q) . "&count={$count}");
+    $raw = http_get_json('https://www.tikwm.com/api/feed/search?keywords=' . urlencode($q) . "&count={$count}&cursor={$cursor}");
     $videos = [];
     $list = $raw['data']['videos'] ?? [];
     if (is_array($list)) {
@@ -1582,7 +1594,7 @@ function handle_tiktok_search(string $q, int $count): void {
             if ($v) $videos[] = $v;
         }
     }
-    respond(200, ['ok' => true, 'source' => 'tiktok_search', 'query' => $q, 'videos' => $videos]);
+    respond(200, ['ok' => true, 'source' => 'tiktok_search', 'query' => $q, 'cursor' => $cursor, 'videos' => $videos]);
 }
 
 function handle_tiktok_resolve(string $tiktokUrl): void {
@@ -1674,7 +1686,8 @@ function handle_post_tiktok_comment(PDO $db, ?array $user, array $body): void {
 }
 
 function normalize_tikwm_video(array $item): ?array {
-    $play = (string)($item['hdplay'] ?? $item['play'] ?? $item['wmplay'] ?? '');
+    // Ưu tiên tuyệt đối $item['play'] (H.264 720p ~2MB faststart CDN mượt 0ms) thay vì hdplay (HEVC 30-50MB gây giật lag)!
+    $play = (string)($item['play'] ?? $item['wmplay'] ?? $item['hdplay'] ?? '');
     if ($play === '') return null;
     if (str_starts_with($play, '/')) $play = 'https://www.tikwm.com' . $play;
     $cover = (string)($item['cover'] ?? $item['origin_cover'] ?? '');

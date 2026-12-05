@@ -147,6 +147,20 @@ struct RemoteMessage: Codable, Identifiable, Equatable {
         case senderAvatar = "sender_avatar"
         case imageUrl = "image_url"
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        chatId = (try? c.decode(String.self, forKey: .chatId)) ?? ""
+        senderId = (try? c.decode(String.self, forKey: .senderId)) ?? ""
+        senderName = (try? c.decode(String.self, forKey: .senderName)) ?? "Thành viên"
+        senderUsername = (try? c.decode(String.self, forKey: .senderUsername)) ?? ""
+        senderAvatar = (try? c.decode(String.self, forKey: .senderAvatar)) ?? ""
+        content = (try? c.decode(String.self, forKey: .content)) ?? ""
+        imageUrl = (try? c.decode(String.self, forKey: .imageUrl)) ?? ""
+        reactions = (try? c.decode([String: Int].self, forKey: .reactions)) ?? [:]
+        timestamp = (try? c.decode(Int64.self, forKey: .timestamp)) ?? 0
+    }
 }
 
 struct FeedPost: Codable, Identifiable, Equatable {

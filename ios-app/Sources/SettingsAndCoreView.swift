@@ -128,9 +128,9 @@ struct SettingsAndCoreView: View {
                     }
                     .padding(.horizontal, 14)
 
-                    // 4. Lõi Rust Core v2.3.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
+                    // 4. Lõi Rust Core v2.5.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("LÕI RUST CORE v2.3 · HIỆU NĂNG & BẢO MẬT")
+                        Text("LÕI RUST CORE v2.5 OFFICIAL · HIỆU NĂNG & BẢO MẬT")
                             .font(.caption.bold())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 4)

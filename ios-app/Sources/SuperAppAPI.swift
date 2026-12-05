@@ -77,7 +77,7 @@ final class AppSessionStore: ObservableObject {
                 displayName: "Khách Local-First",
                 avatarUrl: "",
                 coverUrl: "",
-                bio: "Chế độ Local-First SQLite WAL · Rust Core v2.3",
+                bio: "Chế độ Local-First SQLite WAL · Rust Core v2.5 Official",
                 statusText: "Đang trải nghiệm",
                 friendsCount: 0,
                 groupsCount: 3,
@@ -132,6 +132,9 @@ final class AppSessionStore: ObservableObject {
             req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
         }
         if let body {
+            guard JSONSerialization.isValidJSONObject(body) else {
+                throw APIError.message("Dữ liệu gửi không hợp lệ.")
+            }
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
@@ -150,7 +153,11 @@ final class AppSessionStore: ObservableObject {
     }
 
     private func decodeField<T: Decodable>(_ dict: [String: Any], key: String, as type: T.Type) -> T? {
+        // Phải chặn NSNull() & kiểm tra isValidJSONObject trước khi gọi JSONSerialization.data —
+        // tránh ngoại lệ Objective-C NSInvalidArgumentException không bắt được bằng try? làm văng app sau 5s!
         guard let raw = dict[key],
+              !(raw is NSNull),
+              JSONSerialization.isValidJSONObject(raw),
               let data = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
@@ -534,13 +541,17 @@ final class AppSessionStore: ObservableObject {
         )
     }
 
-    // MARK: - Live TikTok Video Integration (Sliding Window: 20 -> +20 -> Xoá 20 cũ, giới hạn an toàn 50 video)
+    // MARK: - Live TikTok Video Integration (Endless Sliding Window + Zero-Contention Rust Prefetch)
 
-    private var isFetchingMoreTikTok = false
+    @Published var isFetchingMoreTikTok = false
     private let tikTokBatchSize = 20
     private let tikTokMaxWindowSize = 50
     private var tikTokFeedRound = 0
     private var recentSeenTikTokIDs: [String] = []
+    private static let vnTrendingTopics = [
+        "vietnam", "xuhuong", "hai huoc", "nhac remix", "gaming", "du lich",
+        "am thuc", "cong nghe", "xe do", "bong da", "lien quan", "chill"
+    ]
 
     private func rememberSeenIDs(_ ids: [String]) {
         for id in ids {
@@ -548,8 +559,8 @@ final class AppSessionStore: ObservableObject {
                 recentSeenTikTokIDs.append(id)
             }
         }
-        if recentSeenTikTokIDs.count > 200 {
-            recentSeenTikTokIDs.removeFirst(recentSeenTikTokIDs.count - 200)
+        if recentSeenTikTokIDs.count > 240 {
+            recentSeenTikTokIDs.removeFirst(recentSeenTikTokIDs.count - 240)
         }
     }
 
@@ -563,15 +574,16 @@ final class AppSessionStore: ObservableObject {
         tikTokFeedRound = 0
         recentSeenTikTokIDs.removeAll()
 
-        let rawBatch = await fetchTikTokBatch(region: region, count: tikTokBatchSize)
+        let rawBatch = await fetchTikTokBatch(region: region, count: tikTokBatchSize, cursor: 0)
         var unique: [TikTokVideo] = []
         var seen = Set<String>()
         for v in rawBatch {
             if seen.insert(v.id).inserted { unique.append(v) }
         }
-        // Nếu nguồn feed trả ít hơn 16 video -> bổ sung ngay từ xu hướng VN để luôn đủ 20 video khác nhau
+        // Nếu nguồn feed trả ít hơn 16 video -> đợi 1.1s (tránh 1 req/s TikWM) rồi bổ sung từ xu hướng VN
         if unique.count < 16 {
-            if let extra = await fetchDirectTikTokSearch(keyword: "vietnam", count: tikTokBatchSize) {
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            if let extra = await fetchDirectTikTokSearch(keyword: "vietnam", count: tikTokBatchSize, cursor: 0) {
                 for v in extra where seen.insert(v.id).inserted {
                     unique.append(v)
                     if unique.count >= tikTokBatchSize { break }
@@ -585,8 +597,11 @@ final class AppSessionStore: ObservableObject {
             rememberSeenIDs(initial.map(\.id))
             tiktokSourceLabel = "TikTok VN"
             prefetchUpcomingAround(index: 0)
-            // Tự động tải ngầm thêm 20 video kế tiếp để sẵn sàng 40 video mượt mà (luôn <= 50)
-            Task { await appendNextTikTokBatch(region: region) }
+            // Đợi 1.3s tôn trọng rate-limit TikWM rồi tự động tải gối đầu 20 video kế tiếp (sẵn sàng 40 video mượt)
+            Task {
+                try? await Task.sleep(nanoseconds: 1_300_000_000)
+                await appendNextTikTokBatch(region: region)
+            }
             return
         }
 
@@ -596,13 +611,13 @@ final class AppSessionStore: ObservableObject {
         }
     }
 
-    /// Điều phối hàng đợi 20 -> +20 -> xoá 20 cũ (tối đa 50 video) trực tiếp bằng lõi Rust `plan_video_window`.
+    /// Điều phối hàng đợi vô tận trực tiếp bằng lõi Rust `plan_video_window` (không bao giờ hết video & không nghẽn UI).
     func handleTikTokViewed(videoID: String) {
         guard let idx = tiktokVideos.firstIndex(where: { $0.id == videoID }) else { return }
 
         let plan = planVideoWindow(totalCount: UInt32(tiktokVideos.count), currentIndex: UInt32(idx))
 
-        // 1. Khi lõi Rust báo đã xem xong 20 video đầu -> xoá sạch 20 video cũ khỏi RAM & dọn đĩa <= 50MB
+        // 1. Khi lõi Rust báo đã xem qua cửa sổ đầu -> xoá bớt 12 video cũ khỏi RAM & dọn đĩa ngầm <= 50MB
         let dropCount = Int(plan.evictFirstCount)
         if dropCount > 0 && dropCount < tiktokVideos.count {
             let evictedSlice = Array(tiktokVideos.prefix(dropCount))
@@ -610,11 +625,15 @@ final class AppSessionStore: ObservableObject {
             rememberSeenIDs(evictedSlice.map(\.id))
             tiktokVideos.removeFirst(dropCount)
             CoreBridge.shared.prefetchedVideoIDs.subtract(evictedIDs)
-            _ = clearOldVideoCache(maxSizeMb: 50)
-            CoreBridge.shared.refreshCacheStats()
+            Task.detached(priority: .utility) {
+                _ = clearOldVideoCache(maxSizeMb: 50)
+                await MainActor.run {
+                    CoreBridge.shared.refreshCacheStats()
+                }
+            }
         }
 
-        // 2. Tải trước đúng lát cắt 3 video kế tiếp theo kế hoạch Rust Core
+        // 2. Tải trước các video KẾ TIẾP (bắt đầu từ idx + 1, tuyệt đối không tranh băng thông với video đang phát!)
         let start = min(tiktokVideos.count, Int(plan.prefetchStart))
         let end = min(tiktokVideos.count, Int(plan.prefetchEnd))
         if start < end {
@@ -623,14 +642,26 @@ final class AppSessionStore: ObservableObject {
             CoreBridge.shared.refreshCacheStats()
         }
 
-        // 3. Tự tải gối đầu thêm +20 video mới khi Rust Core báo cần bổ sung (giữ trần tối đa 50 video)
-        if plan.shouldFetchMore {
-            Task { await appendNextTikTokBatch(region: "VN") }
+        // 3. Tự tải gối đầu thêm lô video mới từ sớm (hoặc ép mở chỗ trống nếu sát cuối danh sách)
+        let currentAdjustedIdx = tiktokVideos.firstIndex(where: { $0.id == videoID }) ?? 0
+        if plan.shouldFetchMore || currentAdjustedIdx >= max(0, tiktokVideos.count - 6) {
+            let nearEnd = currentAdjustedIdx >= max(0, tiktokVideos.count - 4)
+            Task { await appendNextTikTokBatch(region: "VN", forceRoom: nearEnd) }
         }
     }
 
-    func appendNextTikTokBatch(region: String = "VN") async {
+    func appendNextTikTokBatch(region: String = "VN", forceRoom: Bool = false) async {
         guard !isFetchingMoreTikTok else { return }
+
+        // Đảm bảo luôn có chỗ trống để nối thêm video mới khi cuộn sâu (tránh kẹt trần 50 video)
+        if (forceRoom || tiktokVideos.count >= tikTokMaxWindowSize - 4) && tiktokVideos.count > 20 {
+            let drop = 12
+            let evicted = Array(tiktokVideos.prefix(drop))
+            rememberSeenIDs(evicted.map(\.id))
+            tiktokVideos.removeFirst(drop)
+            CoreBridge.shared.prefetchedVideoIDs.subtract(Set(evicted.map(\.id)))
+        }
+
         let roomLeft = tikTokMaxWindowSize - tiktokVideos.count
         guard roomLeft > 0 else { return }
 
@@ -640,15 +671,23 @@ final class AppSessionStore: ObservableObject {
         tikTokFeedRound += 1
         let targetCount = min(tikTokBatchSize, roomLeft)
         let knownIDs = Set(tiktokVideos.map(\.id)).union(recentSeenTikTokIDs)
-        var incoming = await fetchTikTokBatch(region: region, count: tikTokBatchSize)
+        var incoming = await fetchTikTokBatch(region: region, count: tikTokBatchSize, cursor: tikTokFeedRound)
 
-        // Nếu feed trả về nhiều video trùng -> kéo thêm theo từ khoá xu hướng VN để luôn đủ video mới
+        // Nếu feed trả về ít video mới -> xoay vòng 12 chủ đề xu hướng VN kèm cursor phân trang
         let freshFromFeed = incoming.filter { !knownIDs.contains($0.id) }
         if freshFromFeed.count < min(8, targetCount) {
-            let trendingTopics = ["vietnam", "hai huoc", "nhac remix", "gaming", "du lich", "am thuc", "cong nghe", "xe do", "bong da"]
-            let topic = trendingTopics[tikTokFeedRound % trendingTopics.count]
-            if let extra = await fetchDirectTikTokSearch(keyword: topic, count: tikTokBatchSize) {
+            let topics = Self.vnTrendingTopics
+            let topic = topics[tikTokFeedRound % topics.count]
+            let searchCursor = (tikTokFeedRound / topics.count) * 20
+            if let extra = await fetchDirectTikTokSearch(keyword: topic, count: tikTokBatchSize, cursor: searchCursor), !extra.isEmpty {
                 incoming.append(contentsOf: extra)
+            } else {
+                // Nếu TikWM vướng giới hạn 1 req/giây -> nghỉ 1.1s rồi thử chủ đề kế tiếp
+                try? await Task.sleep(nanoseconds: 1_100_000_000)
+                let nextTopic = topics[(tikTokFeedRound + 1) % topics.count]
+                if let retryExtra = await fetchDirectTikTokSearch(keyword: nextTopic, count: tikTokBatchSize, cursor: searchCursor) {
+                    incoming.append(contentsOf: retryExtra)
+                }
             }
         }
 
@@ -662,7 +701,7 @@ final class AppSessionStore: ObservableObject {
             }
         }
 
-        // Nếu vẫn thiếu (do đã xem rất nhiều) -> cho phép lấy thêm các video chưa có trong danh sách hiện tại
+        // Nếu vẫn thiếu (do đã xem qua hàng trăm video) -> cho phép lấy thêm các video chưa nằm trong cửa sổ hiện tại
         if appended.isEmpty {
             var currentIDs = Set(tiktokVideos.map(\.id))
             for v in incoming {
@@ -685,22 +724,37 @@ final class AppSessionStore: ObservableObject {
     }
 
     private func prefetchUpcomingAround(index: Int) {
-        guard !tiktokVideos.isEmpty else { return }
-        let start = max(0, index)
-        let end = min(tiktokVideos.count, start + 3)
+        guard tiktokVideos.count > 1 else { return }
+        // Chỉ tải trước từ index + 1 trở đi để nhường 100% băng thông cho video đang phát!
+        let start = min(tiktokVideos.count, max(0, index + 1))
+        let end = min(tiktokVideos.count, start + 2)
+        guard start < end else { return }
         let slice = Array(tiktokVideos[start..<end]).map { $0.toRustVideoItem() }
         prefetchVideoQueue(upcomingVideos: slice)
         CoreBridge.shared.refreshCacheStats()
     }
 
-    private func fetchTikTokBatch(region: String, count: Int) async -> [TikTokVideo] {
-        // 1. Ưu tiên gọi qua Hosting Backend
-        if let json = try? await requestJSON(method: "GET", route: "/tiktok/feed", query: ["region": region, "count": "\(count)"], authenticated: false),
+    private func fetchTikTokBatch(region: String, count: Int, cursor: Int = 0) async -> [TikTokVideo] {
+        // 1. Ưu tiên gọi qua Hosting Backend (kèm cursor phân trang xoay vòng chủ đề VN)
+        if let json = try? await requestJSON(
+            method: "GET",
+            route: "/tiktok/feed",
+            query: ["region": region, "count": "\(count)", "cursor": "\(cursor)"],
+            authenticated: false
+        ),
            let list = decodeField(json, key: "videos", as: [TikTokVideo].self),
            !list.isEmpty {
             return list
         }
         // 2. Fallback trực tiếp TikWM API từ iPhone
+        if cursor > 0 {
+            let topics = Self.vnTrendingTopics
+            let topic = topics[cursor % topics.count]
+            let offset = (cursor / topics.count) * 20
+            if let searched = await fetchDirectTikTokSearch(keyword: topic, count: count, cursor: offset), !searched.isEmpty {
+                return searched
+            }
+        }
         if let direct = await fetchDirectTikTokFeed(region: region, count: count), !direct.isEmpty {
             return direct
         }
@@ -826,9 +880,13 @@ final class AppSessionStore: ObservableObject {
         return arr.compactMap(parseDirectTikWM)
     }
 
-    private func fetchDirectTikTokSearch(keyword: String, count: Int = 20) async -> [TikTokVideo]? {
+    private func fetchDirectTikTokSearch(keyword: String, count: Int = 20, cursor: Int = 0) async -> [TikTokVideo]? {
         var comps = URLComponents(string: "https://www.tikwm.com/api/feed/search")
-        comps?.queryItems = [URLQueryItem(name: "keywords", value: keyword), URLQueryItem(name: "count", value: "\(count)")]
+        comps?.queryItems = [
+            URLQueryItem(name: "keywords", value: keyword),
+            URLQueryItem(name: "count", value: "\(count)"),
+            URLQueryItem(name: "cursor", value: "\(max(0, cursor))")
+        ]
         guard let url = comps?.url,
               let (data, _) = try? await URLSession.shared.data(from: url),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -838,7 +896,8 @@ final class AppSessionStore: ObservableObject {
     }
 
     private func parseDirectTikWM(_ item: [String: Any]) -> TikTokVideo? {
-        var play = (item["play"] as? String) ?? (item["hdplay"] as? String) ?? ""
+        // Ưu tiên luồng MP4 H.264 720p CDN nhanh (`play` ~2MB faststart) trước `wmplay`/`hdplay` (HEVC gốc 30MB gây giật lag)
+        var play = (item["play"] as? String) ?? (item["wmplay"] as? String) ?? (item["hdplay"] as? String) ?? ""
         guard !play.isEmpty else { return nil }
         if play.hasPrefix("/") { play = "https://www.tikwm.com" + play }
         var cover = (item["cover"] as? String) ?? ""

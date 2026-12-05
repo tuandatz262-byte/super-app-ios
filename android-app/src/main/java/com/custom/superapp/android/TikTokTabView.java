@@ -323,8 +323,15 @@ public final class TikTokTabView extends FrameLayout {
             animateSwipeTransition(true);
             bindCurrentVideo(true);
         } else {
-            UiKit.toast(getContext(), "Đang tải thêm 20 video mới...");
-            api.appendNextTikTokBatch("VN", () -> refreshCounters());
+            UiKit.toast(getContext(), "Đang tải thêm video mới...");
+            api.appendNextTikTokBatch("VN", true, () -> {
+                refreshCounters();
+                if (currentIndex + 1 < api.tiktokVideos.size()) {
+                    currentIndex++;
+                    animateSwipeTransition(true);
+                    bindCurrentVideo(true);
+                }
+            });
         }
     }
 
