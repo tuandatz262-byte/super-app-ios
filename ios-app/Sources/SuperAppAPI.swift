@@ -202,9 +202,13 @@ final class AppSessionStore: ObservableObject {
             try await finishAuthSession(json: json)
             return
         } catch {
-            // Dự phòng tương thích ngược trong lúc server đang chuyển đổi: tự hoàn tất không hiện màn OTP
+            // Dự phòng tương thích ngược nếu hosting còn bản cũ chưa có /auth/register (trả 404 hoặc 401 require_auth)
             let msg = error.localizedDescription
-            if !msg.contains("Route not found") && !msg.contains("HTTP 404") {
+            let isLegacyRouteMiss = msg.contains("Route not found")
+                || msg.contains("HTTP 404")
+                || msg.contains("Vui lòng đăng nhập")
+                || msg.contains("HTTP 401")
+            if !isLegacyRouteMiss {
                 throw error
             }
             let synthEmail = "\(cleanPhone)@phone.superapp.vn"
@@ -231,7 +235,7 @@ final class AppSessionStore: ObservableObject {
                 try await finishAuthSession(json: verJson)
                 return
             }
-            throw APIError.message("Hệ thống đang nâng cấp đăng ký nhanh bằng SĐT. Vui lòng thử lại sau giây lát!")
+            throw APIError.message("Máy chủ đang đồng bộ đăng ký nhanh bằng SĐT. Hãy cập nhật hosting index.php v2.4!")
         }
     }
 
@@ -549,15 +553,34 @@ final class AppSessionStore: ObservableObject {
         }
     }
 
-    func loadTikTokFeed(region: String = "VN") async {
+    func loadTikTokFeed(region: String = "VN", force: Bool = false) async {
+        // Chống gọi trùng song song từ GuestMode + MainView + ShortVideoView làm reset ngược về video đầu!
+        if isLoadingTikTok { return }
+        if !force && !tiktokVideos.isEmpty { return }
+
         isLoadingTikTok = true
         defer { isLoadingTikTok = false }
         tikTokFeedRound = 0
         recentSeenTikTokIDs.removeAll()
 
-        let batch = await fetchTikTokBatch(region: region, count: tikTokBatchSize)
-        if !batch.isEmpty {
-            let initial = Array(batch.prefix(tikTokBatchSize))
+        let rawBatch = await fetchTikTokBatch(region: region, count: tikTokBatchSize)
+        var unique: [TikTokVideo] = []
+        var seen = Set<String>()
+        for v in rawBatch {
+            if seen.insert(v.id).inserted { unique.append(v) }
+        }
+        // Nếu nguồn feed trả ít hơn 16 video -> bổ sung ngay từ xu hướng VN để luôn đủ 20 video khác nhau
+        if unique.count < 16 {
+            if let extra = await fetchDirectTikTokSearch(keyword: "vietnam", count: tikTokBatchSize) {
+                for v in extra where seen.insert(v.id).inserted {
+                    unique.append(v)
+                    if unique.count >= tikTokBatchSize { break }
+                }
+            }
+        }
+
+        if !unique.isEmpty {
+            let initial = Array(unique.prefix(tikTokBatchSize))
             tiktokVideos = initial
             rememberSeenIDs(initial.map(\.id))
             tiktokSourceLabel = "TikTok VN"

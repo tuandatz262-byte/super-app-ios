@@ -231,10 +231,14 @@ public final class ApiClient {
                     j = requestSync("POST", "/auth/register", null, body, false);
                 } catch (Exception firstErr) {
                     String em = firstErr.getMessage() == null ? "" : firstErr.getMessage();
-                    if (!em.contains("Route not found") && !em.contains("HTTP 404")) {
+                    boolean isLegacyMiss = em.contains("Route not found")
+                            || em.contains("HTTP 404")
+                            || em.contains("Vui lòng đăng nhập")
+                            || em.contains("HTTP 401");
+                    if (!isLegacyMiss) {
                         throw firstErr;
                     }
-                    // Dự phòng tương thích ngược trước khi hosting cập nhật index.php: tự hoàn tất không hiện màn OTP
+                    // Dự phòng tương thích ngược nếu hosting còn bản cũ chưa có /auth/register
                     String synthEmail = cleanPhone + "@phone.superapp.vn";
                     JSONObject reqBody = new JSONObject();
                     reqBody.put("email", synthEmail);
@@ -245,7 +249,7 @@ public final class ApiClient {
                     String msg = reqRes.optString("message", "");
                     java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b\\d{6}\\b").matcher(msg);
                     if (!m.find()) {
-                        throw new Exception("Hệ thống đang nâng cấp đăng ký nhanh bằng SĐT. Thử lại sau giây lát!");
+                        throw new Exception("Máy chủ đang đồng bộ đăng ký nhanh bằng SĐT. Hãy cập nhật hosting index.php v2.4!");
                     }
                     JSONObject verBody = new JSONObject();
                     verBody.put("email", synthEmail);
@@ -675,38 +679,72 @@ public final class ApiClient {
         }
     }
 
-    public void loadTikTokFeed(String region, Runnable onUpdated) {
+    private volatile boolean isLoadingTikTok = false;
+
+    public void loadTikTokFeed(String region, Runnable onInitialLoaded) {
+        loadTikTokFeed(region, false, onInitialLoaded, null);
+    }
+
+    public void loadTikTokFeed(String region, boolean force, Runnable onInitialLoaded, Runnable onMetaUpdated) {
+        if (isLoadingTikTok) return;
+        if (!force && !tiktokVideos.isEmpty()) {
+            if (onInitialLoaded != null) mainHandler.post(onInitialLoaded);
+            return;
+        }
+        isLoadingTikTok = true;
         runAsync(() -> {
-            tikTokFeedRound = 0;
-            recentSeenTikTokIds.clear();
-            List<Models.TikTokVideo> batch = fetchTikTokBatchSync(region, tikTokBatchSize);
-            mainHandler.post(() -> {
-                if (!batch.isEmpty()) {
-                    tiktokVideos.clear();
-                    List<Models.TikTokVideo> first20 = batch.subList(0, Math.min(tikTokBatchSize, batch.size()));
-                    tiktokVideos.addAll(first20);
-                    List<String> ids = new ArrayList<>();
-                    for (Models.TikTokVideo v : first20) ids.add(v.id);
-                    rememberSeenIds(ids);
-                    tiktokSourceLabel = "TikTok VN";
-                    prefetchAround(0, onUpdated);
-                    if (onUpdated != null) onUpdated.run();
-                    // Tự động tải ngầm thêm 20 video kế tiếp để sẵn sàng 40 video mượt mà
-                    appendNextTikTokBatch(region, onUpdated);
-                } else if (tiktokVideos.isEmpty()) {
-                    Models.TikTokVideo demo = new Models.TikTokVideo();
-                    demo.id = "reel_demo_01";
-                    demo.playUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
-                    demo.authorName = "SuperApp VN";
-                    demo.authorUsername = "@superapp.vn";
-                    demo.title = "Video Demo Offline — Bấm nút tải lại khi có mạng!";
-                    demo.musicTitle = "Âm thanh gốc · SuperApp VN";
-                    demo.likesCount = 1280;
-                    tiktokVideos.add(demo);
-                    tiktokSourceLabel = "Offline Demo";
-                    if (onUpdated != null) onUpdated.run();
+            try {
+                tikTokFeedRound = 0;
+                recentSeenTikTokIds.clear();
+                List<Models.TikTokVideo> rawBatch = fetchTikTokBatchSync(region, tikTokBatchSize);
+                List<Models.TikTokVideo> unique = new ArrayList<>();
+                Set<String> seen = new HashSet<>();
+                for (Models.TikTokVideo v : rawBatch) {
+                    if (seen.add(v.id)) unique.add(v);
                 }
-            });
+                if (unique.size() < 16) {
+                    List<Models.TikTokVideo> extra = fetchDirectTikWmSearchSync("vietnam", tikTokBatchSize);
+                    if (extra != null) {
+                        for (Models.TikTokVideo v : extra) {
+                            if (seen.add(v.id)) {
+                                unique.add(v);
+                                if (unique.size() >= tikTokBatchSize) break;
+                            }
+                        }
+                    }
+                }
+                final List<Models.TikTokVideo> finalBatch = unique;
+                mainHandler.post(() -> {
+                    isLoadingTikTok = false;
+                    if (!finalBatch.isEmpty()) {
+                        tiktokVideos.clear();
+                        List<Models.TikTokVideo> first20 = finalBatch.subList(0, Math.min(tikTokBatchSize, finalBatch.size()));
+                        tiktokVideos.addAll(first20);
+                        List<String> ids = new ArrayList<>();
+                        for (Models.TikTokVideo v : first20) ids.add(v.id);
+                        rememberSeenIds(ids);
+                        tiktokSourceLabel = "TikTok VN";
+                        if (onInitialLoaded != null) onInitialLoaded.run();
+                        // Chỉ cập nhật bộ đếm nền — KHÔNG BAO GIỜ gọi lại onInitialLoaded làm reset về video đầu!
+                        prefetchAround(0, onMetaUpdated);
+                        appendNextTikTokBatch(region, onMetaUpdated);
+                    } else if (tiktokVideos.isEmpty()) {
+                        Models.TikTokVideo demo = new Models.TikTokVideo();
+                        demo.id = "reel_demo_01";
+                        demo.playUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
+                        demo.authorName = "SuperApp VN";
+                        demo.authorUsername = "@superapp.vn";
+                        demo.title = "Video Demo Offline — Bấm nút tải lại khi có mạng!";
+                        demo.musicTitle = "Âm thanh gốc · SuperApp VN";
+                        demo.likesCount = 1280;
+                        tiktokVideos.add(demo);
+                        tiktokSourceLabel = "Offline Demo";
+                        if (onInitialLoaded != null) onInitialLoaded.run();
+                    }
+                });
+            } catch (Throwable ignored) {
+                isLoadingTikTok = false;
+            }
         });
     }
 

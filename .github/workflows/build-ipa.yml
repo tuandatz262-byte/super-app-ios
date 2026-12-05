@@ -110,26 +110,26 @@ jobs:
       - name: 10. Xuất file SuperApp-Unsigned.ipa lên GitHub Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SuperApp-Unsigned-IPA-v2.3.0
+          name: SuperApp-Unsigned-IPA-v2.4.0
           path: build/SuperApp-Unsigned.ipa
           retention-days: 30
 
-      - name: 11. Lưu trực tiếp link tải 1 chạm vào nhánh & GitHub Release v2.3.0
+      - name: 11. Lưu trực tiếp link tải 1 chạm vào nhánh & GitHub Release v2.4.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f ios-app/releases/SuperApp-Unsigned.ipa
-          git commit -m "chore(release): publish SuperApp-Unsigned.ipa v2.3.0 direct download" || true
+          git commit -m "chore(release): publish SuperApp-Unsigned.ipa v2.4.0 Official" || true
           git push origin HEAD:${{ github.ref_name }} || true
 
-          TAG="v2.3.0"
+          TAG="v2.4.0"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/SuperApp-Unsigned.ipa --clobber -R "${{ github.repository }}" || true
+            gh release upload "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.4.0.apk --clobber -R "${{ github.repository }}" || true
           else
-            gh release create "$TAG" build/SuperApp-Unsigned.ipa \
+            gh release create "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.4.0.apk \
               -R "${{ github.repository }}" \
-              --title "SuperApp VN v2.3.0 — Unsigned IPA (ESign / KSign / Sideloadly)" \
-              --notes "Bản dựng iOS v2.3.0 Unsigned IPA sẵn sàng nạp vào ESign / KSign / Feather / Sideloadly: Lõi Rust Core v2.3 (ẩn API Endpoint, mã hoá E2E, TikTok 20/+20/50 chống văng RAM), đăng ký tức thì bằng SĐT + Tên (không OTP), đồng bộ 100% với Android." || true
+              --title "SuperApp VN v2.4.0 Official — iOS IPA + Android APK + Rust Core v2.4" \
+              --notes "Bản Chính Thức v2.4.0: Fix triệt để TikTok (1 AVPlayer duy nhất chống lọt âm thanh video trên + chống nhảy ngược về video đầu), Fix đăng ký nhanh SĐT không cần đăng nhập/OTP, lõi Rust Core v2.4 ẩn tuyệt đối API Endpoint bằng black_box, đồng bộ 100% iPhone & Android với Trung tâm Điều khiển Web nexusaivn.site." || true
           fi

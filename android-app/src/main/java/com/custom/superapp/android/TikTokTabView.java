@@ -190,10 +190,10 @@ public final class TikTokTabView extends FrameLayout {
         TextView reloadBtn = UiKit.pillBadge(ctx, "↻", 0x99000000, Color.WHITE);
         reloadBtn.setOnClickListener(v -> {
             UiKit.toast(ctx, "Đang tải mới 20 video TikTok VN...");
-            api.loadTikTokFeed("VN", () -> {
+            api.loadTikTokFeed("VN", true, () -> {
                 currentIndex = 0;
                 bindCurrentVideo(true);
-            });
+            }, this::refreshCounters);
         });
         topBar.addView(reloadBtn);
         addView(topBar, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP));
@@ -296,10 +296,10 @@ public final class TikTokTabView extends FrameLayout {
         this.isTabActive = active;
         if (active) {
             if (api.tiktokVideos.isEmpty()) {
-                api.loadTikTokFeed("VN", () -> {
+                api.loadTikTokFeed("VN", false, () -> {
                     currentIndex = 0;
                     bindCurrentVideo(true);
-                });
+                }, this::refreshCounters);
             } else {
                 bindCurrentVideo(true);
             }
@@ -669,10 +669,10 @@ public final class TikTokTabView extends FrameLayout {
                         });
                     }
                 })
-                .setNeutralButton("Đề xuất VN", (d, w) -> api.loadTikTokFeed("VN", () -> {
+                .setNeutralButton("Đề xuất VN", (d, w) -> api.loadTikTokFeed("VN", true, () -> {
                     currentIndex = 0;
                     bindCurrentVideo(true);
-                }))
+                }, this::refreshCounters))
                 .setNegativeButton("Huỷ", null)
                 .show();
     }

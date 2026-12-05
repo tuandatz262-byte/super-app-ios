@@ -79,7 +79,7 @@ struct AuthFlowView: View {
                             .font(.system(size: 30, weight: .heavy))
                             .foregroundColor(.white)
 
-                        Text("Đồng bộ 100% iPhone & Android · Rust Core v2.3")
+                        Text("Đồng bộ 100% iPhone & Android · Rust Core v2.4 Official")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.white.opacity(0.74))
                             .multilineTextAlignment(.center)

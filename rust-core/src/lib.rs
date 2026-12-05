@@ -839,13 +839,17 @@ fn sanitize_id(raw: &str) -> String {
 
 // --- MODULE KÉT ẨN API, MÃ HOÁ E2E, TÌM KIẾM NHANH, LẬP KẾ HOẠCH 20/+20/50 & TELEMETRY ---
 
-/// Giải mã địa chỉ API ẩn ngay trong mã máy Rust (không bao giờ lưu chữ rõ hay hiển thị trên giao diện App).
+/// Giải mã địa chỉ API ẩn lúc chạy bằng black_box (chống LLVM -O3 gộp chuỗi rõ vào file nhị phân).
 pub fn get_api_base_url() -> String {
     const VAULT: [u8; 35] = [
         50, 46, 46, 42, 41, 96, 117, 117, 52, 63, 34, 47, 41, 59, 51, 44, 52, 116, 41, 51, 46, 63,
         117, 41, 47, 42, 63, 40, 59, 42, 42, 119, 59, 42, 51,
     ];
-    let decoded: Vec<u8> = VAULT.iter().map(|b| b ^ 0x5A).collect();
+    let mask = std::hint::black_box(0x5Au8);
+    let mut decoded = Vec::with_capacity(VAULT.len());
+    for &b in VAULT.iter() {
+        decoded.push(std::hint::black_box(b) ^ mask);
+    }
     String::from_utf8(decoded).unwrap_or_default()
 }
 
@@ -1000,7 +1004,7 @@ pub fn get_engine_telemetry() -> EngineTelemetry {
     }
 
     EngineTelemetry {
-        engine_version: "Rust Core v2.3.0 (WAL + LRU50 + E2E)".to_string(),
+        engine_version: "Rust Core v2.4.0 Official (WAL + LRU50 + E2E)".to_string(),
         db_size_kb,
         total_local_messages: total_msgs,
         cache_file_count: stats.file_count,
@@ -1065,7 +1069,7 @@ mod android_jni {
         env: JniEnv,
         _cls: JClass,
     ) -> JString {
-        to_jstring(env, "Rust Core v2.3.0 (Native JNI · WAL + LRU50 + E2E)")
+        to_jstring(env, "Rust Core v2.4.0 Official (Native JNI · WAL + LRU50 + E2E)")
     }
 
     #[no_mangle]
@@ -1171,6 +1175,14 @@ mod tests {
         assert_eq!(stats.file_count, 1);
         let freed = clear_old_video_cache(0);
         assert_eq!(freed, 128 * 1024);
+
+        // Vault, E2E cipher & 20/+20/50 sliding window planner checks
+        assert!(get_api_base_url().ends_with("/superapp-api"));
+        let sealed = encrypt_local_note("SuperAppVN".to_string(), "k".to_string());
+        assert_eq!(decrypt_local_note(sealed, "k".to_string()), "SuperAppVN");
+        let plan = plan_video_window(40, 22);
+        assert_eq!(plan.evict_first_count, 20);
+        assert!(plan.should_fetch_more);
 
         let _ = fs::remove_dir_all(&tmp);
     }
