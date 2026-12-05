@@ -1,3 +1,4 @@
+# SuperApp VN v2.3.0 — Unsigned iOS IPA Builder (ESign / KSign / Sideloadly)
 name: Build Unsigned iOS IPA (Rust + SwiftUI)
 
 on:
