@@ -498,21 +498,24 @@ function get_app_controls(PDO $db): array {
     $ver = get_setting($db, 'app_version');
     $apk = get_setting($db, 'apk_url');
     $ipa = get_setting($db, 'ipa_url');
-    if (str_contains($apk, 'tuandatz262-byte/super-app-ios/releases/download/v2.4.0/') || str_contains($apk, 'tuandatz262-byte/super-app-ios/releases/download/v2.5.0/')) {
-        $apk = 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.6.0/SuperApp-VN-Android-v2.6.0.apk';
-        if ($ver === '2.4.0' || $ver === '2.5.0') $ver = '2.6.0';
+    $defaultApk = 'https://nexusaivn.site/downloads/SuperApp-VN-Android-v2.6.0.apk';
+    $defaultIpa = 'https://nexusaivn.site/downloads/SuperApp-VN-v2.6.0.ipa';
+
+    if (str_contains($apk, 'github.com/tuandatz262-byte/super-app-ios/releases/download/')) {
+        $apk = $defaultApk;
+        if (in_array($ver, ['2.4.0', '2.5.0'], true)) $ver = '2.6.0';
     }
-    if (str_contains($ipa, 'tuandatz262-byte/super-app-ios/releases/download/v2.4.0/') || str_contains($ipa, 'tuandatz262-byte/super-app-ios/releases/download/v2.5.0/')) {
-        $ipa = 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.6.0/SuperApp-Unsigned.ipa';
-        if ($ver === '2.4.0' || $ver === '2.5.0') $ver = '2.6.0';
+    if (str_contains($ipa, 'github.com/tuandatz262-byte/super-app-ios/releases/download/')) {
+        $ipa = $defaultIpa;
+        if (in_array($ver, ['2.4.0', '2.5.0'], true)) $ver = '2.6.0';
     }
     return [
         'maintenance_mode' => get_setting($db, 'maintenance_mode') === '1',
         'maintenance_message' => get_setting($db, 'maintenance_message') ?: 'Hệ thống đang bảo trì nâng cấp, vui lòng quay lại sau ít phút!',
         'allow_registration' => get_setting($db, 'allow_registration') !== '0',
         'app_version' => $ver ?: '2.6.0',
-        'apk_url' => $apk ?: 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.6.0/SuperApp-VN-Android-v2.6.0.apk',
-        'ipa_url' => $ipa ?: 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.6.0/SuperApp-Unsigned.ipa',
+        'apk_url' => $apk ?: $defaultApk,
+        'ipa_url' => $ipa ?: $defaultIpa,
     ];
 }
 
