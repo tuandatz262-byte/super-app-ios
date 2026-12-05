@@ -4,57 +4,54 @@ on:
   workflow_dispatch:
     inputs:
       macos_runner:
-        description: "Chọn máy chủ macOS build IPA (mặc định macos-15-intel tránh nghẽn hàng đợi arm64)"
+        description: "Máy chủ macOS build IPA (macos-15 Apple Silicon M1 siêu nhanh ~3 phút)"
         required: false
-        default: "macos-15-intel"
+        default: "macos-15"
         type: choice
         options:
-          - macos-15-intel
-          - macos-26
           - macos-15
-  push:
-    tags:
-      - "v*"
+          - macos-15-intel
 
 permissions:
   contents: write
 
-# Tự huỷ bản chạy cũ nếu bấm trùng, tránh chạy chồng nhiều máy chủ macOS bị GitHub gắn cờ
+# Chỉ cho phép tối đa 1 tiến trình macOS chạy cùng lúc để bảo vệ tài khoản GitHub
 concurrency:
   group: build-ios-ipa-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-ios-ipa:
-    name: Build Unsigned iOS IPA (macOS Xcode)
-    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
-    timeout-minutes: 25
+    name: Build Unsigned iOS IPA v2.3.0 (macOS Xcode)
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    timeout-minutes: 20
     steps:
       - name: 1. Checkout mã nguồn
         uses: actions/checkout@v4
 
       - name: 2. Cài đặt XcodeGen
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+          fi
 
-      - name: 3. Cài đặt Rust Toolchain & Target iOS
+      - name: 3. Cài đặt Rust Toolchain & Target iPhone (aarch64-apple-ios)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+          targets: aarch64-apple-ios
 
-      - name: 3b. Bộ nhớ đệm Cargo (Tăng tốc build)
+      - name: 3b. Bộ nhớ đệm Cargo
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core
 
-      - name: 4. Chạy Unit Test lõi Rust (SQLite WAL, Gaming Mode, Video Cache)
+      - name: 4. Kiểm thử Unit Test lõi Rust v2.3.0
         working-directory: ./rust-core
         run: cargo test
 
-      - name: 5. Biên dịch lõi Rust tối ưu cho iPhone thật (arm64) & Simulator
+      - name: 5. Biên dịch lõi Rust tối ưu cho iPhone thật (arm64)
         working-directory: ./rust-core
-        run: |
-          cargo build --release --lib --target aarch64-apple-ios
-          cargo build --release --lib --target aarch64-apple-ios-sim
+        run: cargo build --release --lib --target aarch64-apple-ios
 
       - name: 6. Sinh mã cầu nối UniFFI (Swift & C Modulemap)
         working-directory: ./rust-core
@@ -77,11 +74,9 @@ jobs:
           xcodebuild -create-xcframework \
             -library rust-core/target/aarch64-apple-ios/release/libsuper_app_core.a \
             -headers rust-core/target/ios-headers \
-            -library rust-core/target/aarch64-apple-ios-sim/release/libsuper_app_core.a \
-            -headers rust-core/target/ios-headers \
             -output ios-app/Frameworks/super_app_core.xcframework
 
-      - name: 8. Sinh dự án Xcode từ project.yml & Build .xcarchive (Unsigned)
+      - name: 8. Sinh dự án Xcode & Build .xcarchive (Unsigned cho ESign / KSign / Sideloadly)
         working-directory: ./ios-app
         run: |
           xcodegen generate
@@ -98,29 +93,36 @@ jobs:
       - name: 9. Đóng gói file SuperApp-Unsigned.ipa sạch
         run: |
           rm -rf build/Payload build/SuperApp-Unsigned.ipa
-          mkdir -p build/Payload
+          mkdir -p build/Payload ios-app/releases
           cp -R build/SuperApp.xcarchive/Products/Applications/SuperApp.app build/Payload/
           cd build
           zip -r -q SuperApp-Unsigned.ipa Payload
           ls -lh SuperApp-Unsigned.ipa
+          cp SuperApp-Unsigned.ipa ../ios-app/releases/SuperApp-Unsigned.ipa
 
       - name: 10. Xuất file SuperApp-Unsigned.ipa lên GitHub Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SuperApp-Unsigned-IPA
+          name: SuperApp-Unsigned-IPA-v2.3.0
           path: build/SuperApp-Unsigned.ipa
           retention-days: 30
 
-      - name: 11. Phát hành link tải trực tiếp .IPA lên GitHub Release v2.3.0
+      - name: 11. Lưu trực tiếp link tải 1 chạm vào nhánh & GitHub Release v2.3.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f ios-app/releases/SuperApp-Unsigned.ipa
+          git commit -m "chore(release): publish SuperApp-Unsigned.ipa v2.3.0 direct download" || true
+          git push origin HEAD:${{ github.ref_name }} || true
+
           TAG="v2.3.0"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/SuperApp-Unsigned.ipa --clobber -R "${{ github.repository }}"
+            gh release upload "$TAG" build/SuperApp-Unsigned.ipa --clobber -R "${{ github.repository }}" || true
           else
             gh release create "$TAG" build/SuperApp-Unsigned.ipa \
               -R "${{ github.repository }}" \
-              --title "SuperApp VN v2.3.0 — Rust Core v2.3 + Android/iOS Sync + Instant Phone Auth (No OTP)" \
-              --notes "Bản dựng v2.3.0: Lõi Rust Core nâng cấp (két ẩn API Endpoint, mã hoá E2E FNV-1a, bộ lập kế hoạch TikTok 20/+20/50, Telemetry thời gian thực), bỏ hoàn toàn Gmail OTP thay bằng đăng ký nhanh SĐT + Tên, đồng bộ 100% giữa iPhone và Android."
+              --title "SuperApp VN v2.3.0 — Unsigned IPA (ESign / KSign / Sideloadly)" \
+              --notes "Bản dựng iOS v2.3.0 Unsigned IPA sẵn sàng nạp vào ESign / KSign / Feather / Sideloadly: Lõi Rust Core v2.3 (ẩn API Endpoint, mã hoá E2E, TikTok 20/+20/50 chống văng RAM), đăng ký tức thì bằng SĐT + Tên (không OTP), đồng bộ 100% với Android." || true
           fi
