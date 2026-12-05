@@ -158,7 +158,7 @@ final class AppSessionStore: ObservableObject {
     private func normalizePhone(_ raw: String) -> String {
         var digits = raw.filter(\.isNumber)
         if digits.hasPrefix("84") && digits.count >= 10 && digits.count <= 12 {
-            digits = "0" + digits.dropFirst(2)
+            digits = "0" + String(digits.dropFirst(2))
         }
         return digits
     }

@@ -80,8 +80,9 @@ jobs:
       - name: 8. Sinh dự án Xcode & Build .xcarchive (Unsigned cho ESign / KSign / Sideloadly)
         working-directory: ./ios-app
         run: |
+          set -o pipefail
           xcodegen generate
-          xcodebuild archive \
+          if ! xcodebuild archive \
             -project SuperApp.xcodeproj \
             -scheme SuperApp \
             -configuration Release \
@@ -89,7 +90,12 @@ jobs:
             -archivePath ../build/SuperApp.xcarchive \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee ../build_xcode.log; then
+            grep -E "error:|fatal error:" ../build_xcode.log | head -n 15 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 65
+          fi
 
       - name: 9. Đóng gói file SuperApp-Unsigned.ipa sạch
         run: |
