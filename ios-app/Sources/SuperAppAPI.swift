@@ -78,7 +78,7 @@ final class AppSessionStore: ObservableObject {
                 displayName: "Khách Local-First",
                 avatarUrl: "",
                 coverUrl: "",
-                bio: "Chế độ Local-First SQLite WAL · Rust Core v2.6 Official",
+                bio: "Chế độ Local-First SQLite WAL · Rust Core v2.7 Official",
                 statusText: "Đang trải nghiệm",
                 friendsCount: 0,
                 groupsCount: 3,
@@ -120,14 +120,15 @@ final class AppSessionStore: ObservableObject {
         route: String,
         query: [String: String] = [:],
         body: [String: Any]? = nil,
-        authenticated: Bool = true
+        authenticated: Bool = true,
+        timeout: TimeInterval = 20
     ) async throws -> [String: Any] {
         guard let url = endpointURL(route: route, query: query) else {
             throw APIError.message("Không thể khởi tạo kết nối máy chủ.")
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.timeoutInterval = 20
+        req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if authenticated && !authToken.isEmpty {
             req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
@@ -528,22 +529,75 @@ final class AppSessionStore: ObservableObject {
         await refreshFeed()
     }
 
-    // MARK: - Call Signaling
+    // MARK: - Real-Time Call Signaling & Live Media Sync (v2.7)
 
-    func sendCallSignal(action: String, callId: String = "", calleeId: String = "", chatId: String = "", isVideo: Bool = false, isGaming: Bool = false) async {
-        guard !authToken.isEmpty else { return }
-        _ = try? await requestJSON(
+    @discardableResult
+    func sendCallSignal(
+        action: String,
+        callId: String = "",
+        calleeId: String = "",
+        chatId: String = "",
+        isVideo: Bool = false,
+        isGaming: Bool = false
+    ) async -> Bool {
+        guard !authToken.isEmpty else { return false }
+        do {
+            _ = try await requestJSON(
+                method: "POST",
+                route: "/calls/signal",
+                body: [
+                    "action": action,
+                    "call_id": callId,
+                    "callee_id": calleeId,
+                    "chat_id": chatId,
+                    "is_video": isVideo,
+                    "is_gaming_mode": isGaming
+                ],
+                timeout: 10
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func syncCall(
+        callId: String,
+        lastAudioSeq: Int,
+        lastFrameSeq: Int,
+        audioB64: String?,
+        frameB64: String?,
+        frameKind: String,
+        isVideo: Bool,
+        isScreenSharing: Bool,
+        isGaming: Bool
+    ) async -> CallSyncResponse? {
+        guard !authToken.isEmpty, !callId.isEmpty else { return nil }
+        var body: [String: Any] = [
+            "call_id": callId,
+            "last_audio_seq": lastAudioSeq,
+            "last_frame_seq": lastFrameSeq,
+            "frame_kind": frameKind,
+            "is_video": isVideo,
+            "is_screen_sharing": isScreenSharing,
+            "is_gaming_mode": isGaming
+        ]
+        if let a = audioB64, !a.isEmpty {
+            body["audio_ulaw_b64"] = a
+        }
+        if let f = frameB64, !f.isEmpty {
+            body["frame_jpeg_b64"] = f
+        }
+        guard let json = try? await requestJSON(
             method: "POST",
-            route: "/calls/signal",
-            body: [
-                "action": action,
-                "call_id": callId,
-                "callee_id": calleeId,
-                "chat_id": chatId,
-                "is_video": isVideo,
-                "is_gaming_mode": isGaming
-            ]
-        )
+            route: "/calls/sync",
+            body: body,
+            timeout: 8
+        ) else { return nil }
+
+        guard JSONSerialization.isValidJSONObject(json),
+              let data = try? JSONSerialization.data(withJSONObject: json) else { return nil }
+        return try? JSONDecoder().decode(CallSyncResponse.self, from: data)
     }
 
     // MARK: - Live TikTok Video Integration (Endless Sliding Window + Zero-Contention Rust Prefetch)
@@ -1012,7 +1066,7 @@ final class AppSessionStore: ObservableObject {
         pollTask?.cancel()
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
                 guard !Task.isCancelled, let self else { break }
                 await self.pollIncomingCall()
             }
@@ -1020,17 +1074,14 @@ final class AppSessionStore: ObservableObject {
     }
 
     private func pollIncomingCall() async {
-        guard !authToken.isEmpty, !CoreBridge.shared.isInCall else { return }
-        if let json = try? await requestJSON(method: "GET", route: "/calls/poll"),
+        guard !authToken.isEmpty,
+              !CoreBridge.shared.isInCall,
+              CoreBridge.shared.pendingIncomingCall == nil else { return }
+        if let json = try? await requestJSON(method: "GET", route: "/calls/poll", timeout: 8),
            let signal = decodeField(json, key: "incoming_call", as: IncomingCallSignal.self),
            !handledCallIDs.contains(signal.callId) {
             handledCallIDs.insert(signal.callId)
-            CoreBridge.shared.receiveSystemIncomingCall(
-                callId: signal.callId,
-                callerName: "\(signal.callerName) (@\(signal.callerUsername))",
-                video: signal.isVideo,
-                gamingVoice: signal.isGamingMode
-            )
+            CoreBridge.shared.receiveIncomingCall(signal)
         }
     }
 }

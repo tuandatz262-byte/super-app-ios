@@ -101,7 +101,7 @@ public final class ApiClient {
             g.email = "";
             g.username = "android_guest";
             g.displayName = "Khách Local-First";
-            g.bio = "Chế độ Local-First SQLite WAL · Rust Core v2.3";
+            g.bio = "Chế độ Local-First SQLite WAL · Rust Core v2.7 Official";
             g.statusText = "Đang trải nghiệm";
             g.groupsCount = 3;
             this.currentUser = g;
@@ -118,6 +118,10 @@ public final class ApiClient {
     // ==================== LOW-LEVEL HTTP (ENDPOINT ẨN TRONG RUST CORE) ====================
 
     private JSONObject requestSync(String method, String route, Map<String, String> query, JSONObject body, boolean auth) throws Exception {
+        return requestSync(method, route, query, body, auth, 20000);
+    }
+
+    private JSONObject requestSync(String method, String route, Map<String, String> query, JSONObject body, boolean auth, int timeoutMs) throws Exception {
         String base = hiddenApiBaseUrl.replaceAll("[/ ]+$", "");
         String cleanRoute = route.startsWith("/") ? route : "/" + route;
         StringBuilder sb = new StringBuilder(base).append("/index.php?route=")
@@ -130,8 +134,8 @@ public final class ApiClient {
         }
         HttpURLConnection conn = (HttpURLConnection) new URL(sb.toString()).openConnection();
         conn.setRequestMethod(method);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(20000);
+        conn.setConnectTimeout(Math.min(15000, timeoutMs));
+        conn.setReadTimeout(timeoutMs);
         conn.setRequestProperty("Accept", "application/json");
         if (auth && !authToken.isEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer " + authToken);
@@ -644,29 +648,69 @@ public final class ApiClient {
         });
     }
 
-    // ==================== CALL SIGNALING (ANDROID <-> IPHONE) ====================
+    // ==================== CALL SIGNALING & REAL-TIME MEDIA SYNC (ANDROID <-> IPHONE) ====================
+
+    public boolean sendCallSignalSync(String action, String callId, String calleeId, String chatId, boolean isVideo, boolean isGaming) {
+        if (authToken == null || authToken.isEmpty()) return false;
+        try {
+            JSONObject b = new JSONObject();
+            b.put("action", action);
+            b.put("call_id", callId == null ? "" : callId);
+            b.put("callee_id", calleeId == null ? "" : calleeId);
+            b.put("chat_id", chatId == null ? "" : chatId);
+            b.put("is_video", isVideo);
+            b.put("is_gaming_mode", isGaming);
+            requestSync("POST", "/calls/signal", null, b, true, 10000);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
 
     public void sendCallSignal(String action, String callId, String calleeId, String chatId, boolean isVideo, boolean isGaming) {
-        if (authToken.isEmpty()) return;
-        runAsync(() -> {
-            try {
-                JSONObject b = new JSONObject();
-                b.put("action", action);
-                b.put("call_id", callId == null ? "" : callId);
-                b.put("callee_id", calleeId == null ? "" : calleeId);
-                b.put("chat_id", chatId == null ? "" : chatId);
-                b.put("is_video", isVideo);
-                b.put("is_gaming_mode", isGaming);
-                requestSync("POST", "/calls/signal", null, b, true);
-            } catch (Exception ignored) {}
-        });
+        if (authToken == null || authToken.isEmpty()) return;
+        runAsync(() -> sendCallSignalSync(action, callId, calleeId, chatId, isVideo, isGaming));
+    }
+
+    public Models.CallSyncResult syncCallSync(
+            String callId,
+            int lastAudioSeq,
+            int lastFrameSeq,
+            String audioB64,
+            String frameB64,
+            String frameKind,
+            boolean isVideo,
+            boolean isScreenSharing,
+            boolean isGaming
+    ) {
+        if (authToken == null || authToken.isEmpty() || callId == null || callId.isEmpty()) return null;
+        try {
+            JSONObject b = new JSONObject();
+            b.put("call_id", callId);
+            b.put("last_audio_seq", lastAudioSeq);
+            b.put("last_frame_seq", lastFrameSeq);
+            b.put("frame_kind", frameKind == null ? "none" : frameKind);
+            b.put("is_video", isVideo);
+            b.put("is_screen_sharing", isScreenSharing);
+            b.put("is_gaming_mode", isGaming);
+            if (audioB64 != null && !audioB64.isEmpty()) {
+                b.put("audio_ulaw_b64", audioB64);
+            }
+            if (frameB64 != null && !frameB64.isEmpty()) {
+                b.put("frame_jpeg_b64", frameB64);
+            }
+            JSONObject j = requestSync("POST", "/calls/sync", null, b, true, 8000);
+            return Models.CallSyncResult.fromJson(j);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public void pollIncomingCall(Callback<Models.IncomingCallSignal> cb) {
-        if (authToken.isEmpty()) return;
+        if (authToken == null || authToken.isEmpty()) return;
         runAsync(() -> {
             try {
-                JSONObject j = requestSync("GET", "/calls/poll", null, null, true);
+                JSONObject j = requestSync("GET", "/calls/poll", null, null, true, 8000);
                 Models.IncomingCallSignal sig = Models.IncomingCallSignal.fromJson(j.optJSONObject("incoming_call"));
                 if (sig != null) ok(cb, sig);
             } catch (Exception ignored) {}

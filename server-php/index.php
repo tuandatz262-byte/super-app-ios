@@ -49,7 +49,7 @@ try {
         $ctrl = get_app_controls($db);
         respond(200, array_merge([
             'ok' => true,
-            'service' => 'SuperApp VN Cloud v2.6 Official (Rust Core + SQLite WAL)',
+            'service' => 'SuperApp VN Cloud v2.7 Official (Rust Core + SQLite WAL)',
             'auth_mode' => 'instant-phone',
             'users' => $usersCount,
             'groups' => $groupsCount,
@@ -310,11 +310,15 @@ try {
     }
 
     if ($method === 'POST' && $route === '/calls/signal') {
-        handle_call_signal($db, $user, $body);
+        handle_call_signal($db, $cacheDir, $user, $body);
     }
 
     if ($method === 'GET' && $route === '/calls/poll') {
         handle_call_poll($db, $user);
+    }
+
+    if ($method === 'POST' && $route === '/calls/sync') {
+        handle_call_sync($db, $cacheDir, $user, $body);
     }
 
     respond(404, ['ok' => false, 'error' => "Route not found: {$method} {$route}"]);
@@ -430,6 +434,8 @@ function init_db(PDO $db): void {
             is_video INTEGER NOT NULL DEFAULT 0,
             is_gaming_mode INTEGER NOT NULL DEFAULT 0,
             status TEXT NOT NULL,
+            answered_at INTEGER NOT NULL DEFAULT 0,
+            answered_by TEXT NOT NULL DEFAULT '',
             updated_at INTEGER NOT NULL
         );
     ");
@@ -450,6 +456,22 @@ function init_db(PDO $db): void {
         $db->exec('ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0');
     }
     $db->exec('CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone)');
+
+    // Di trú an toàn cột answered_at & answered_by cho bảng call_signals
+    $callCols = $db->query('PRAGMA table_info(call_signals)')->fetchAll();
+    $hasAnsweredAt = false;
+    $hasAnsweredBy = false;
+    foreach ($callCols as $col) {
+        $cname = (string)($col['name'] ?? '');
+        if ($cname === 'answered_at') $hasAnsweredAt = true;
+        if ($cname === 'answered_by') $hasAnsweredBy = true;
+    }
+    if (!$hasAnsweredAt) {
+        $db->exec('ALTER TABLE call_signals ADD COLUMN answered_at INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!$hasAnsweredBy) {
+        $db->exec("ALTER TABLE call_signals ADD COLUMN answered_by TEXT NOT NULL DEFAULT ''");
+    }
 
     $botCount = (int)$db->query("SELECT COUNT(*) FROM users WHERE id = 'user_superbot'")->fetchColumn();
     if ($botCount === 0) {
@@ -498,22 +520,22 @@ function get_app_controls(PDO $db): array {
     $ver = get_setting($db, 'app_version');
     $apk = get_setting($db, 'apk_url');
     $ipa = get_setting($db, 'ipa_url');
-    $defaultApk = 'https://nexusaivn.site/downloads/SuperApp-VN-Android-v2.6.0.apk';
-    $defaultIpa = 'https://nexusaivn.site/downloads/SuperApp-VN-v2.6.0.ipa';
+    $defaultApk = 'https://nexusaivn.site/downloads/SuperApp-VN-Android-v2.7.0.apk';
+    $defaultIpa = 'https://nexusaivn.site/downloads/SuperApp-VN-v2.7.0.ipa';
 
-    if (str_contains($apk, 'github.com/tuandatz262-byte/super-app-ios/releases/download/')) {
+    if (str_contains($apk, 'github.com/tuandatz262-byte/super-app-ios/releases/download/') || str_contains($apk, 'nexusaivn.site/downloads/SuperApp-VN-Android-v2.6.0.apk')) {
         $apk = $defaultApk;
-        if (in_array($ver, ['2.4.0', '2.5.0'], true)) $ver = '2.6.0';
+        if (in_array($ver, ['2.4.0', '2.5.0', '2.6.0'], true)) $ver = '2.7.0';
     }
-    if (str_contains($ipa, 'github.com/tuandatz262-byte/super-app-ios/releases/download/')) {
+    if (str_contains($ipa, 'github.com/tuandatz262-byte/super-app-ios/releases/download/') || str_contains($ipa, 'nexusaivn.site/downloads/SuperApp-VN-v2.6.0.ipa')) {
         $ipa = $defaultIpa;
-        if (in_array($ver, ['2.4.0', '2.5.0'], true)) $ver = '2.6.0';
+        if (in_array($ver, ['2.4.0', '2.5.0', '2.6.0'], true)) $ver = '2.7.0';
     }
     return [
         'maintenance_mode' => get_setting($db, 'maintenance_mode') === '1',
         'maintenance_message' => get_setting($db, 'maintenance_message') ?: 'Hệ thống đang bảo trì nâng cấp, vui lòng quay lại sau ít phút!',
         'allow_registration' => get_setting($db, 'allow_registration') !== '0',
-        'app_version' => $ver ?: '2.6.0',
+        'app_version' => $ver ?: '2.7.0',
         'apk_url' => $apk ?: $defaultApk,
         'ipa_url' => $ipa ?: $defaultIpa,
     ];
@@ -1487,10 +1509,35 @@ function handle_add_post_comment(PDO $db, array $user, array $body): void {
 }
 
 // ============================================================================
-// CALL SIGNALING
+// REAL-TIME CALL SIGNALING & LIVE VOICE / VIDEO / SCREEN-SHARE RELAY (v2.7)
 // ============================================================================
 
-function handle_call_signal(PDO $db, array $user, array $body): void {
+function call_media_dir(string $cacheDir, string $callId): string {
+    $safe = preg_replace('/[^a-zA-Z0-9_-]/', '', $callId);
+    if ($safe === '') $safe = 'unknown';
+    return "{$cacheDir}/calls/{$safe}";
+}
+
+function cleanup_call_media_dir(string $dir): void {
+    if (!is_dir($dir)) return;
+    foreach (glob("{$dir}/*") ?: [] as $f) {
+        @unlink($f);
+    }
+    @rmdir($dir);
+}
+
+function prune_stale_call_dirs(string $cacheDir): void {
+    $root = "{$cacheDir}/calls";
+    if (!is_dir($root)) return;
+    $cutoff = time() - 180;
+    foreach (glob("{$root}/*", GLOB_ONLYDIR) ?: [] as $dir) {
+        if ((int)@filemtime($dir) < $cutoff) {
+            cleanup_call_media_dir($dir);
+        }
+    }
+}
+
+function handle_call_signal(PDO $db, string $cacheDir, array $user, array $body): void {
     $me = (string)$user['id'];
     $action = trim((string)($body['action'] ?? 'ring'));
     $callId = trim((string)($body['call_id'] ?? ('call_' . bin2hex(random_bytes(6)))));
@@ -1498,30 +1545,79 @@ function handle_call_signal(PDO $db, array $user, array $body): void {
     $chatId = trim((string)($body['chat_id'] ?? ''));
     $isVideo = !empty($body['is_video']) ? 1 : 0;
     $isGaming = !empty($body['is_gaming_mode']) ? 1 : 0;
+    $now = time();
 
-    if ($action === 'ring' && $calleeId !== '') {
+    if ($action === 'ring') {
+        if ($calleeId === '' && $chatId === '') {
+            respond(400, ['ok' => false, 'error' => 'Thiếu người nhận cuộc gọi hoặc phòng chat.']);
+        }
+        // Tự động dọn cuộc gọi nhỡ quá hạn và thư mục media cũ
+        $db->prepare("UPDATE call_signals SET status = 'missed' WHERE status = 'ringing' AND updated_at < ?")
+            ->execute([$now - 45]);
+        prune_stale_call_dirs($cacheDir);
+
         $db->prepare('
-            INSERT INTO call_signals (id, caller_id, callee_id, chat_id, is_video, is_gaming_mode, status, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at
-        ')->execute([$callId, $me, $calleeId, $chatId, $isVideo, $isGaming, 'ringing', time()]);
-    } elseif (in_array($action, ['accepted', 'declined', 'ended'], true)) {
+            INSERT INTO call_signals (id, caller_id, callee_id, chat_id, is_video, is_gaming_mode, status, answered_at, answered_by, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, "", ?)
+            ON CONFLICT(id) DO UPDATE SET status = excluded.status, answered_at = 0, answered_by = "", updated_at = excluded.updated_at
+        ')->execute([$callId, $me, $calleeId, $chatId, $isVideo, $isGaming, 'ringing', $now]);
+
+        respond(200, ['ok' => true, 'call_id' => $callId, 'status' => 'ringing', 'answered_at' => 0]);
+    } elseif ($action === 'accepted') {
+        $stmt = $db->prepare('SELECT * FROM call_signals WHERE id = ? LIMIT 1');
+        $stmt->execute([$callId]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            respond(404, ['ok' => false, 'error' => 'Cuộc gọi không còn tồn tại.']);
+        }
+        if (in_array((string)$row['status'], ['ended', 'declined', 'missed'], true)) {
+            respond(409, ['ok' => false, 'error' => 'Cuộc gọi đã kết thúc trước đó.', 'status' => (string)$row['status']]);
+        }
+        $ansAt = ((int)($row['answered_at'] ?? 0) > 0) ? (int)$row['answered_at'] : $now;
+        $db->prepare("
+            UPDATE call_signals
+            SET status = 'accepted',
+                answered_at = ?,
+                answered_by = CASE WHEN answered_by = '' THEN ? ELSE answered_by END,
+                callee_id = CASE WHEN callee_id = '' THEN ? ELSE callee_id END,
+                updated_at = ?
+            WHERE id = ?
+        ")->execute([$ansAt, $me, $me, $now, $callId]);
+
+        respond(200, ['ok' => true, 'call_id' => $callId, 'status' => 'accepted', 'answered_at' => $ansAt]);
+    } elseif (in_array($action, ['declined', 'ended', 'missed'], true)) {
         $db->prepare('UPDATE call_signals SET status = ?, updated_at = ? WHERE id = ?')
-            ->execute([$action, time(), $callId]);
+            ->execute([$action, $now, $callId]);
+        cleanup_call_media_dir(call_media_dir($cacheDir, $callId));
+        respond(200, ['ok' => true, 'call_id' => $callId, 'status' => $action]);
     }
-    respond(200, ['ok' => true, 'call_id' => $callId, 'status' => $action]);
+
+    respond(400, ['ok' => false, 'error' => 'Hành động tín hiệu cuộc gọi không hợp lệ.']);
 }
 
 function handle_call_poll(PDO $db, array $user): void {
     $me = (string)$user['id'];
     $cutoff = time() - 45;
     $stmt = $db->prepare("
-        SELECT cs.*, u.display_name AS caller_name, u.username AS caller_username
-        FROM call_signals cs INNER JOIN users u ON u.id = cs.caller_id
-        WHERE cs.callee_id = ? AND cs.status = 'ringing' AND cs.updated_at >= ?
+        SELECT cs.*, u.display_name AS caller_name, u.username AS caller_username, u.avatar_url AS caller_avatar,
+               COALESCE(c.name, '') AS chat_name
+        FROM call_signals cs
+        INNER JOIN users u ON u.id = cs.caller_id
+        LEFT JOIN chats c ON c.id = cs.chat_id
+        WHERE cs.status = 'ringing'
+          AND cs.updated_at >= ?
+          AND cs.caller_id != ?
+          AND (
+              cs.callee_id = ?
+              OR (
+                  cs.callee_id = ''
+                  AND cs.chat_id != ''
+                  AND cs.chat_id IN (SELECT chat_id FROM chat_members WHERE user_id = ?)
+              )
+          )
         ORDER BY cs.updated_at DESC LIMIT 1
     ");
-    $stmt->execute([$me, $cutoff]);
+    $stmt->execute([$cutoff, $me, $me, $me]);
     $incoming = $stmt->fetch();
 
     respond(200, [
@@ -1531,9 +1627,210 @@ function handle_call_poll(PDO $db, array $user): void {
             'caller_id' => (string)$incoming['caller_id'],
             'caller_name' => (string)$incoming['caller_name'],
             'caller_username' => (string)$incoming['caller_username'],
+            'caller_avatar' => (string)($incoming['caller_avatar'] ?? ''),
+            'chat_name' => (string)($incoming['chat_name'] ?? ''),
             'is_video' => (int)$incoming['is_video'] === 1,
             'is_gaming_mode' => (int)$incoming['is_gaming_mode'] === 1,
         ] : null,
+    ]);
+}
+
+function handle_call_sync(PDO $db, string $cacheDir, array $user, array $body): void {
+    $me = (string)$user['id'];
+    $callId = trim((string)($body['call_id'] ?? ''));
+    if ($callId === '') {
+        respond(400, ['ok' => false, 'error' => 'Thiếu call_id.']);
+    }
+
+    $stmt = $db->prepare('SELECT * FROM call_signals WHERE id = ? LIMIT 1');
+    $stmt->execute([$callId]);
+    $row = $stmt->fetch();
+    $now = time();
+
+    if (!$row) {
+        respond(200, [
+            'ok' => true,
+            'call_id' => $callId,
+            'status' => 'ended',
+            'answered_at' => 0,
+            'server_time' => $now,
+            'peer_video' => false,
+            'peer_screen_sharing' => false,
+            'peer_gaming_mode' => false,
+            'peer_frame_kind' => 'none',
+            'audio_chunks' => [],
+            'frame' => null,
+        ]);
+    }
+
+    $status = (string)$row['status'];
+    $answeredAt = (int)($row['answered_at'] ?? 0);
+    if ($status === 'ringing' && ($now - (int)$row['updated_at']) > 45) {
+        $status = 'missed';
+        $db->prepare("UPDATE call_signals SET status = 'missed', updated_at = ? WHERE id = ?")->execute([$now, $callId]);
+    }
+
+    if ($status !== 'accepted') {
+        respond(200, [
+            'ok' => true,
+            'call_id' => $callId,
+            'status' => $status,
+            'answered_at' => $answeredAt,
+            'server_time' => $now,
+            'peer_video' => false,
+            'peer_screen_sharing' => false,
+            'peer_gaming_mode' => false,
+            'peer_frame_kind' => 'none',
+            'audio_chunks' => [],
+            'frame' => null,
+        ]);
+    }
+
+    // Cuộc gọi ĐÃ ĐƯỢC CHẤP NHẬN (thời gian thật) -> trao đổi âm thanh G.711 u-law + khung hình Camera / Share Màn Hình!
+    $callerId = (string)$row['caller_id'];
+    $calleeId = (string)($row['answered_by'] ?: $row['callee_id']);
+    $peerId = ($me === $callerId) ? $calleeId : $callerId;
+
+    $dir = call_media_dir($cacheDir, $callId);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    @touch($dir);
+
+    $myTag = preg_replace('/[^a-zA-Z0-9_-]/', '', $me);
+    $peerTag = preg_replace('/[^a-zA-Z0-9_-]/', '', $peerId);
+
+    // 1. Lưu trạng thái thiết bị của người gửi (video / screen share / gaming)
+    $myStateFile = "{$dir}/state_{$myTag}.json";
+    $prevState = file_exists($myStateFile) ? (json_decode((string)@file_get_contents($myStateFile), true) ?: []) : [];
+    $isVideo = array_key_exists('is_video', $body) ? !empty($body['is_video']) : !empty($prevState['is_video']);
+    $isScreen = array_key_exists('is_screen_sharing', $body) ? !empty($body['is_screen_sharing']) : !empty($prevState['is_screen_sharing']);
+    $isGaming = array_key_exists('is_gaming_mode', $body) ? !empty($body['is_gaming_mode']) : !empty($prevState['is_gaming_mode']);
+    $frameKind = trim((string)($body['frame_kind'] ?? ($isScreen ? 'screen' : ($isVideo ? 'camera' : 'none'))));
+    if (!in_array($frameKind, ['none', 'camera', 'screen'], true)) {
+        $frameKind = 'none';
+    }
+    $audioSeq = (int)($prevState['audio_seq'] ?? 0);
+    $frameSeq = (int)($prevState['frame_seq'] ?? 0);
+
+    // 2. Lưu gói âm thanh thoại G.711 u-law nếu có (tối đa 24 KB/gói, giữ 12 gói gần nhất)
+    $audioB64 = (string)($body['audio_ulaw_b64'] ?? '');
+    if ($audioB64 !== '') {
+        $rawAudio = base64_decode($audioB64, true);
+        if (is_string($rawAudio) && strlen($rawAudio) > 0 && strlen($rawAudio) <= 24576) {
+            $audioSeq++;
+            @file_put_contents("{$dir}/a_{$myTag}_{$audioSeq}.bin", $rawAudio);
+            if ($audioSeq > 12) {
+                @unlink("{$dir}/a_{$myTag}_" . ($audioSeq - 12) . '.bin');
+            }
+        }
+    }
+
+    // 3. Lưu khung hình Camera hoặc Share Màn Hình JPEG nếu có (tối đa 180 KB/khung)
+    $frameB64 = (string)($body['frame_jpeg_b64'] ?? '');
+    $myFrameMetaFile = "{$dir}/v_{$myTag}.json";
+    $myFrameBinFile = "{$dir}/v_{$myTag}.jpg";
+    if ($frameB64 !== '' && $frameKind !== 'none') {
+        $rawFrame = base64_decode($frameB64, true);
+        if (is_string($rawFrame) && strlen($rawFrame) > 0 && strlen($rawFrame) <= 184320) {
+            $frameSeq++;
+            $tmpBin = "{$myFrameBinFile}." . bin2hex(random_bytes(3));
+            if (@file_put_contents($tmpBin, $rawFrame) !== false) {
+                @rename($tmpBin, $myFrameBinFile);
+                @file_put_contents($myFrameMetaFile, json_encode([
+                    'seq' => $frameSeq,
+                    'kind' => $frameKind,
+                    'ts' => $now,
+                ]));
+            } else {
+                @unlink($tmpBin);
+            }
+        }
+    } elseif ($frameKind === 'none' && !empty($prevState['frame_kind']) && $prevState['frame_kind'] !== 'none') {
+        $frameSeq++;
+        @unlink($myFrameBinFile);
+        @file_put_contents($myFrameMetaFile, json_encode([
+            'seq' => $frameSeq,
+            'kind' => 'none',
+            'ts' => $now,
+        ]));
+    }
+
+    @file_put_contents($myStateFile, json_encode([
+        'is_video' => $isVideo,
+        'is_screen_sharing' => $isScreen,
+        'is_gaming_mode' => $isGaming,
+        'frame_kind' => $frameKind,
+        'audio_seq' => $audioSeq,
+        'frame_seq' => $frameSeq,
+        'ts' => $now,
+    ]));
+
+    // 4. Đọc trạng thái, âm thanh & khung hình mới nhất từ đầu dây bên kia (Peer)
+    $lastAudioSeq = max(0, (int)($body['last_audio_seq'] ?? 0));
+    $lastFrameSeq = max(0, (int)($body['last_frame_seq'] ?? 0));
+    $peerStateFile = "{$dir}/state_{$peerTag}.json";
+    $peerState = ($peerTag !== '' && file_exists($peerStateFile))
+        ? (json_decode((string)@file_get_contents($peerStateFile), true) ?: [])
+        : [];
+
+    $peerAudioSeq = (int)($peerState['audio_seq'] ?? 0);
+    $audioChunks = [];
+    if ($peerTag !== '' && $peerAudioSeq > $lastAudioSeq) {
+        // Bỏ qua các gói quá cũ (>6 gói) để âm thanh luôn bám sát thời gian thực, không bị trễ dồn!
+        $startSeq = max($lastAudioSeq + 1, $peerAudioSeq - 5);
+        for ($s = $startSeq; $s <= $peerAudioSeq; $s++) {
+            $chunkPath = "{$dir}/a_{$peerTag}_{$s}.bin";
+            if (file_exists($chunkPath)) {
+                $bytes = @file_get_contents($chunkPath);
+                if (is_string($bytes) && $bytes !== '') {
+                    $audioChunks[] = [
+                        'seq' => $s,
+                        'data_b64' => base64_encode($bytes),
+                    ];
+                }
+            }
+        }
+    }
+
+    $frameOut = null;
+    $peerFrameMetaFile = "{$dir}/v_{$peerTag}.json";
+    $peerFrameBinFile = "{$dir}/v_{$peerTag}.jpg";
+    if ($peerTag !== '' && file_exists($peerFrameMetaFile)) {
+        $fmeta = json_decode((string)@file_get_contents($peerFrameMetaFile), true);
+        if (is_array($fmeta)) {
+            $fseq = (int)($fmeta['seq'] ?? 0);
+            $fkind = (string)($fmeta['kind'] ?? 'none');
+            $fts = (int)($fmeta['ts'] ?? 0);
+            if ($fseq > $lastFrameSeq) {
+                if ($fkind === 'none' || ($now - $fts) > 12) {
+                    $frameOut = ['seq' => $fseq, 'kind' => 'none', 'data_b64' => ''];
+                } elseif (file_exists($peerFrameBinFile)) {
+                    $fbytes = @file_get_contents($peerFrameBinFile);
+                    if (is_string($fbytes) && $fbytes !== '') {
+                        $frameOut = [
+                            'seq' => $fseq,
+                            'kind' => $fkind,
+                            'data_b64' => base64_encode($fbytes),
+                        ];
+                    }
+                }
+            }
+        }
+    }
+
+    respond(200, [
+        'ok' => true,
+        'call_id' => $callId,
+        'status' => $status,
+        'answered_at' => $answeredAt,
+        'server_time' => $now,
+        'peer_video' => !empty($peerState['is_video']),
+        'peer_screen_sharing' => !empty($peerState['is_screen_sharing']),
+        'peer_gaming_mode' => !empty($peerState['is_gaming_mode']),
+        'peer_frame_kind' => (string)($peerState['frame_kind'] ?? 'none'),
+        'audio_chunks' => $audioChunks,
+        'frame' => $frameOut,
     ]);
 }
 

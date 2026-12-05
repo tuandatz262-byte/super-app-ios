@@ -31,6 +31,7 @@ targets:
       - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework
+      - sdk: ReplayKit.framework
       - sdk: PhotosUI.framework
       - sdk: Photos.framework
       - sdk: Contacts.framework

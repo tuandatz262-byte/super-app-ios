@@ -409,6 +409,8 @@ public final class Models {
         public String callerId = "";
         public String callerName = "";
         public String callerUsername = "";
+        public String callerAvatar = "";
+        public String chatName = "";
         public boolean isVideo;
         public boolean isGamingMode;
 
@@ -419,9 +421,70 @@ public final class Models {
             s.callerId = o.optString("caller_id", "");
             s.callerName = o.optString("caller_name", "Người gọi");
             s.callerUsername = o.optString("caller_username", "");
+            s.callerAvatar = o.optString("caller_avatar", "");
+            s.chatName = o.optString("chat_name", "");
             s.isVideo = o.optBoolean("is_video", false);
             s.isGamingMode = o.optBoolean("is_gaming_mode", false);
             return s.callId.isEmpty() ? null : s;
+        }
+    }
+
+    public static final class CallSyncResult {
+        public String callId = "";
+        public String status = "ended";
+        public long answeredAt;
+        public long serverTime;
+        public boolean peerVideo;
+        public boolean peerScreenSharing;
+        public boolean peerGamingMode;
+        public String peerFrameKind = "none";
+        public final List<byte[]> audioChunks = new ArrayList<>();
+        public int maxAudioSeq;
+        public byte[] frameJpeg;
+        public String frameKind = "none";
+        public int frameSeq;
+
+        public static CallSyncResult fromJson(JSONObject o) {
+            if (o == null) return null;
+            CallSyncResult r = new CallSyncResult();
+            r.callId = o.optString("call_id", "");
+            r.status = o.optString("status", "ended");
+            r.answeredAt = o.optLong("answered_at", 0L);
+            r.serverTime = o.optLong("server_time", 0L);
+            r.peerVideo = o.optBoolean("peer_video", false);
+            r.peerScreenSharing = o.optBoolean("peer_screen_sharing", false);
+            r.peerGamingMode = o.optBoolean("peer_gaming_mode", false);
+            r.peerFrameKind = o.optString("peer_frame_kind", "none");
+
+            JSONArray arr = o.optJSONArray("audio_chunks");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject c = arr.optJSONObject(i);
+                    if (c == null) continue;
+                    int seq = c.optInt("seq", 0);
+                    String b64 = c.optString("data_b64", "");
+                    if (seq > r.maxAudioSeq) r.maxAudioSeq = seq;
+                    if (!b64.isEmpty()) {
+                        try {
+                            byte[] raw = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                            if (raw != null && raw.length > 0) r.audioChunks.add(raw);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+
+            JSONObject f = o.optJSONObject("frame");
+            if (f != null) {
+                r.frameSeq = f.optInt("seq", 0);
+                r.frameKind = f.optString("kind", "none");
+                String b64 = f.optString("data_b64", "");
+                if (!b64.isEmpty() && !"none".equals(r.frameKind)) {
+                    try {
+                        r.frameJpeg = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                    } catch (Throwable ignored) {}
+                }
+            }
+            return r;
         }
     }
 

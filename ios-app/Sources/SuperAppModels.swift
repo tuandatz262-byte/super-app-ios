@@ -424,6 +424,8 @@ struct IncomingCallSignal: Codable, Equatable {
     let callerId: String
     let callerName: String
     let callerUsername: String
+    let callerAvatar: String
+    let chatName: String
     let isVideo: Bool
     let isGamingMode: Bool
 
@@ -432,8 +434,30 @@ struct IncomingCallSignal: Codable, Equatable {
         case callerId = "caller_id"
         case callerName = "caller_name"
         case callerUsername = "caller_username"
+        case callerAvatar = "caller_avatar"
+        case chatName = "chat_name"
         case isVideo = "is_video"
         case isGamingMode = "is_gaming_mode"
+    }
+
+    init(
+        callId: String,
+        callerId: String,
+        callerName: String,
+        callerUsername: String,
+        callerAvatar: String = "",
+        chatName: String = "",
+        isVideo: Bool,
+        isGamingMode: Bool
+    ) {
+        self.callId = callId
+        self.callerId = callerId
+        self.callerName = callerName
+        self.callerUsername = callerUsername
+        self.callerAvatar = callerAvatar
+        self.chatName = chatName
+        self.isVideo = isVideo
+        self.isGamingMode = isGamingMode
     }
 
     init(from decoder: Decoder) throws {
@@ -445,8 +469,85 @@ struct IncomingCallSignal: Codable, Equatable {
         callerId = c.flexString(.callerId)
         callerName = c.flexString(.callerName, default: "Bạn bè")
         callerUsername = c.flexString(.callerUsername, default: "user")
+        callerAvatar = c.flexString(.callerAvatar)
+        chatName = c.flexString(.chatName)
         isVideo = c.flexBool(.isVideo)
         isGamingMode = c.flexBool(.isGamingMode)
+    }
+}
+
+struct CallAudioChunk: Codable, Equatable {
+    let seq: Int
+    let dataB64: String
+
+    enum CodingKeys: String, CodingKey {
+        case seq
+        case dataB64 = "data_b64"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = c.flexInt(.seq)
+        dataB64 = c.flexString(.dataB64)
+    }
+}
+
+struct CallVideoFrame: Codable, Equatable {
+    let seq: Int
+    let kind: String
+    let dataB64: String
+
+    enum CodingKeys: String, CodingKey {
+        case seq, kind
+        case dataB64 = "data_b64"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = c.flexInt(.seq)
+        kind = c.flexString(.kind, default: "none")
+        dataB64 = c.flexString(.dataB64)
+    }
+}
+
+struct CallSyncResponse: Codable, Equatable {
+    let ok: Bool
+    let callId: String
+    let status: String
+    let answeredAt: Int
+    let serverTime: Int
+    let peerVideo: Bool
+    let peerScreenSharing: Bool
+    let peerGamingMode: Bool
+    let peerFrameKind: String
+    let audioChunks: [CallAudioChunk]
+    let frame: CallVideoFrame?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, status, frame
+        case callId = "call_id"
+        case answeredAt = "answered_at"
+        case serverTime = "server_time"
+        case peerVideo = "peer_video"
+        case peerScreenSharing = "peer_screen_sharing"
+        case peerGamingMode = "peer_gaming_mode"
+        case peerFrameKind = "peer_frame_kind"
+        case audioChunks = "audio_chunks"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.flexBool(.ok, default: true)
+        callId = c.flexString(.callId)
+        status = c.flexString(.status, default: "ended")
+        answeredAt = c.flexInt(.answeredAt)
+        serverTime = c.flexInt(.serverTime)
+        peerVideo = c.flexBool(.peerVideo)
+        peerScreenSharing = c.flexBool(.peerScreenSharing)
+        peerGamingMode = c.flexBool(.peerGamingMode)
+        peerFrameKind = c.flexString(.peerFrameKind, default: "none")
+        audioChunks = (try? c.decode([CallAudioChunk].self, forKey: .audioChunks)) ?? []
+        frame = try? c.decode(CallVideoFrame.self, forKey: .frame)
     }
 }
 

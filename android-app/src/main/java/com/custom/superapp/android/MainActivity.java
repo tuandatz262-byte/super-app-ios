@@ -2,8 +2,10 @@ package com.custom.superapp.android;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -22,12 +24,13 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Màn hình chính SuperApp VN Android v2.2.0 — dùng chung hệ sinh thái, tài khoản, nhắn tin,
- * bảng tin, gọi điện và TikTok VN với bản SuperApp iPhone.
+ * Màn hình chính SuperApp VN Android v2.7.0 Official — đồng bộ thời gian thực tài khoản, nhắn tin,
+ * bảng tin, gọi điện 2 chiều, chia sẻ màn hình và TikTok VN với bản SuperApp iPhone.
  */
 public final class MainActivity extends Activity {
     private static final int REQ_PICK_IMAGE = 1001;
     private static final int REQ_PERMS = 1002;
+    private static final int REQ_SCREEN_SHARE = 1003;
 
     private LocalCacheStore localStore;
     private SoundEngine sound;
@@ -58,7 +61,8 @@ public final class MainActivity extends Activity {
     private final Runnable callPoller = new Runnable() {
         @Override
         public void run() {
-            if (api != null && !api.authToken.isEmpty() && callOverlay != null && !callOverlay.isInCall()) {
+            if (api != null && !api.authToken.isEmpty() && callOverlay != null
+                    && !callOverlay.isInCall() && !callOverlay.hasPendingIncomingCall()) {
                 api.pollIncomingCall(new ApiClient.Callback<Models.IncomingCallSignal>() {
                     @Override
                     public void onSuccess(Models.IncomingCallSignal sig) {
@@ -69,7 +73,7 @@ public final class MainActivity extends Activity {
                     @Override public void onError(String message) {}
                 });
             }
-            mainHandler.postDelayed(this, 5000);
+            mainHandler.postDelayed(this, 1800);
         }
     };
 
@@ -117,12 +121,23 @@ public final class MainActivity extends Activity {
                 tiktokTab.setTabActive(!inCall);
             }
         });
+        callOverlay.setScreenShareHost(new CallOverlayView.ScreenShareHost() {
+            @Override
+            public void requestScreenShare() {
+                launchScreenShareConsent();
+            }
+
+            @Override
+            public void stopScreenShareService() {
+                ScreenShareService.stop(MainActivity.this);
+            }
+        });
         rootContainer.addView(callOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         syncAuthGate();
         requestEssentialPermissions();
-        mainHandler.postDelayed(callPoller, 4000);
+        mainHandler.postDelayed(callPoller, 1800);
     }
 
     private void buildAuthView() {
@@ -281,6 +296,19 @@ public final class MainActivity extends Activity {
         startActivityForResult(Intent.createChooser(intent, "Chọn ảnh từ Thư viện"), REQ_PICK_IMAGE);
     }
 
+    private void launchScreenShareConsent() {
+        try {
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) {
+                UiKit.toast(this, "Thiết bị không hỗ trợ MediaProjection.");
+                return;
+            }
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SCREEN_SHARE);
+        } catch (Throwable e) {
+            UiKit.toast(this, "Không thể mở xin quyền chia sẻ màn hình: " + e.getMessage());
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -290,6 +318,17 @@ public final class MainActivity extends Activity {
                 ChatTabView.ImageCallback cb = pendingImageCallback;
                 pendingImageCallback = null;
                 cb.onImagePicked(uri);
+            }
+        } else if (requestCode == REQ_SCREEN_SHARE) {
+            if (resultCode == RESULT_OK && data != null && callOverlay != null) {
+                final Intent copy = new Intent(data);
+                ScreenShareService.start(this, () -> {
+                    if (callOverlay != null) {
+                        callOverlay.onScreenShareGranted(resultCode, copy);
+                    }
+                });
+            } else {
+                UiKit.toast(this, "Đã huỷ chia sẻ màn hình.");
             }
         }
     }
@@ -339,7 +378,8 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         mainHandler.removeCallbacks(callPoller);
         if (tiktokTab != null) tiktokTab.releasePlayer();
-        if (callOverlay != null) callOverlay.closeCamera();
+        if (callOverlay != null) callOverlay.releaseAll();
+        ScreenShareService.stop(this);
         if (sound != null) sound.stopLooping();
         super.onDestroy();
     }

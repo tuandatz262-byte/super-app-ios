@@ -14,7 +14,7 @@ struct SettingsAndCoreView: View {
     @State private var showCoverPicker = false
     @State private var isUploadingImage = false
     @State private var telemetry = EngineTelemetry(
-        engineVersion: "Rust Core v2.6.0 Official",
+        engineVersion: "Rust Core v2.7.0 Official",
         dbSizeKb: 0,
         totalLocalMessages: 0,
         cacheFileCount: 0,
@@ -40,16 +40,16 @@ struct SettingsAndCoreView: View {
                             .padding(.horizontal, 16)
                     }
 
-                    // 2. Kiểm thử Cuộc gọi CallKit thật & Âm thanh hệ thống
+                    // 2. Cuộc gọi Thời Gian Thực & Chia Sẻ Màn Hình (v2.7)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("CUỘC GỌI CALLKIT THẬT & ÂM THANH")
+                        Text("CUỘC GỌI THỜI GIAN THẬT & CHIA SẺ MÀN HÌNH")
                             .font(.caption.bold())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 4)
 
                         Button {
-                            profileNotice = "Đang kích hoạt cuộc gọi đến iPhone CallKit (sau 1.5 giây sẽ đổ chuông & rung)..."
-                            bridge.simulateIncomingSystemCall(callerName: "Minh Carry (@minh_carry)", video: true)
+                            profileNotice = "Đang hiện màn hình Cuộc Gọi Đến + Thông báo Banner iOS + Chuông rung..."
+                            bridge.simulateIncomingSystemCall(callerName: "Minh Carry", video: true)
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "phone.arrow.down.left.fill")
@@ -59,10 +59,10 @@ struct SettingsAndCoreView: View {
                                     .background(Color.green.opacity(0.16))
                                     .cornerRadius(10)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Test cuộc gọi đến toàn màn hình iPhone")
+                                    Text("Test màn hình Cuộc Gọi Đến + Thông báo")
                                         .font(.subheadline.bold())
                                         .foregroundColor(.primary)
-                                    Text("Hiện giao diện CallKit gốc của iOS + Nhạc chuông + Rung")
+                                    Text("Hiện đủ nút Chấp nhận / Từ chối + Banner iOS + Test Share MH")
                                         .font(.caption2)
                                         .foregroundColor(.secondary)
                                 }
@@ -75,37 +75,26 @@ struct SettingsAndCoreView: View {
                         }
                         .buttonStyle(.plain)
 
-                        Button {
-                            bridge.beginCall(
-                                targetId: "squad-global",
-                                targetName: "Squad Leo Rank 5v5",
-                                video: false,
-                                gamingVoice: true
-                            )
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "gamecontroller.fill")
-                                    .font(.title3)
-                                    .foregroundColor(.orange)
-                                    .frame(width: 38, height: 38)
-                                    .background(Color.orange.opacity(0.16))
-                                    .cornerRadius(10)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Gọi thử Gaming Voice Mode (20kbps · 10ms)")
-                                        .font(.subheadline.bold())
-                                        .foregroundColor(.primary)
-                                    Text("CallKit + Âm thanh chờ tút tút + Sóng giọng nói Micro thật")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").foregroundColor(.secondary)
+                        HStack(spacing: 12) {
+                            Image(systemName: "rectangle.inset.filled.and.person.filled")
+                                .font(.title3)
+                                .foregroundColor(.cyan)
+                                .frame(width: 38, height: 38)
+                                .background(Color.cyan.opacity(0.16))
+                                .cornerRadius(10)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Gọi thật iPhone ↔ Android & Share Màn Hình")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(.primary)
+                                Text("Chỉ kết nối khi người nhận bấm Chấp nhận · Hỗ trợ thoại G.711 2 chiều & ReplayKit")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
                             }
-                            .padding(12)
-                            .background(Color(.secondarySystemBackground))
-                            .cornerRadius(14)
+                            Spacer()
                         }
-                        .buttonStyle(.plain)
+                        .padding(12)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(14)
                     }
                     .padding(.horizontal, 14)
 
@@ -137,9 +126,9 @@ struct SettingsAndCoreView: View {
                     }
                     .padding(.horizontal, 14)
 
-                    // 4. Lõi Rust Core v2.6.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
+                    // 4. Lõi Rust Core v2.7.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("LÕI RUST CORE v2.6 OFFICIAL · HIỆU NĂNG & BẢO MẬT")
+                        Text("LÕI RUST CORE v2.7 OFFICIAL · HIỆU NĂNG & BẢO MẬT")
                             .font(.caption.bold())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 4)

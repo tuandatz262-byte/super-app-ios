@@ -550,29 +550,13 @@ pub fn start_call(_target_user_id: String, target_name: String, video_enabled: b
             meta.target_name = target_name.clone();
             meta.is_video = video_enabled && !gaming;
         }
+        // Giữ trạng thái RINGING thật cho tới khi đầu dây bên kia bấm Chấp nhận (gọi accept_call) — 0% gọi ảo!
         core.handler.on_call_state_changed(
-            "CONNECTING".to_string(),
-            target_name.clone(),
+            "RINGING".to_string(),
+            target_name,
             video_enabled && !gaming,
             gaming,
         );
-
-        // Chuyển sang CONNECTED mượt mà sau 700ms (hoặc nối SDP WebRTC thật khi gắn signaling server)
-        let core_ref = Arc::clone(core);
-        core.runtime.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(700)).await;
-            if IS_IN_CALL.load(Ordering::SeqCst) {
-                let g = GAMING_MODE.load(Ordering::SeqCst);
-                let (name, vid) = core_ref
-                    .call_meta
-                    .lock()
-                    .map(|m| (m.target_name.clone(), m.is_video))
-                    .unwrap_or((target_name, false));
-                core_ref
-                    .handler
-                    .on_call_state_changed("CONNECTED".to_string(), name, vid && !g, g);
-            }
-        });
     }
 }
 
@@ -1018,7 +1002,7 @@ pub fn get_engine_telemetry() -> EngineTelemetry {
     }
 
     EngineTelemetry {
-        engine_version: "Rust Core v2.6.0 Official (120Hz Smooth + WAL + E2E)".to_string(),
+        engine_version: "Rust Core v2.7.0 Official (Real-Time Call + ScreenShare + WAL)".to_string(),
         db_size_kb,
         total_local_messages: total_msgs,
         cache_file_count: stats.file_count,
@@ -1083,7 +1067,7 @@ mod android_jni {
         env: JniEnv,
         _cls: JClass,
     ) -> JString {
-        to_jstring(env, "Rust Core v2.6.0 Official (120Hz Smooth · WAL · E2E)")
+        to_jstring(env, "Rust Core v2.7.0 Official (Real-Time Call · ScreenShare · WAL)")
     }
 
     #[no_mangle]

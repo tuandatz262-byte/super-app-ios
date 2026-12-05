@@ -1,4 +1,4 @@
-# SuperApp VN v2.6.0 — Unsigned iOS IPA Builder (ESign / KSign / Sideloadly)
+# SuperApp VN v2.7.0 — Unsigned iOS IPA Builder (ESign / KSign / Sideloadly)
 name: Build Unsigned iOS IPA (Rust + SwiftUI)
 
 on:
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   build-ios-ipa:
-    name: Build Unsigned iOS IPA v2.6.0 (macOS Xcode)
+    name: Build Unsigned iOS IPA v2.7.0 (macOS Xcode)
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 20
     steps:
@@ -46,7 +46,7 @@ jobs:
         with:
           workspaces: rust-core
 
-      - name: 4. Kiểm thử Unit Test lõi Rust v2.6.0
+      - name: 4. Kiểm thử Unit Test lõi Rust v2.7.0
         working-directory: ./rust-core
         run: cargo test
 
@@ -110,26 +110,26 @@ jobs:
       - name: 10. Xuất file SuperApp-Unsigned.ipa lên GitHub Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SuperApp-Unsigned-IPA-v2.6.0
+          name: SuperApp-Unsigned-IPA-v2.7.0
           path: build/SuperApp-Unsigned.ipa
           retention-days: 30
 
-      - name: 11. Lưu trực tiếp link tải 1 chạm vào nhánh & GitHub Release v2.6.0
+      - name: 11. Lưu trực tiếp link tải 1 chạm vào nhánh & GitHub Release v2.7.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f ios-app/releases/SuperApp-Unsigned.ipa
-          git commit -m "chore(release): publish SuperApp-Unsigned.ipa v2.6.0 Official" || true
+          git commit -m "chore(release): publish SuperApp-Unsigned.ipa v2.7.0 Official" || true
           git push origin HEAD:${{ github.ref_name }} || true
 
-          TAG="v2.6.0"
+          TAG="v2.7.0"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.6.0.apk --clobber -R "${{ github.repository }}" || true
+            gh release upload "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.7.0.apk --clobber -R "${{ github.repository }}" || true
           else
-            gh release create "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.6.0.apk \
+            gh release create "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.7.0.apk \
               -R "${{ github.repository }}" \
-              --title "SuperApp VN v2.6.0 Official — iOS IPA + Android APK + Rust Core v2.6" \
-              --notes "Bản Chính Thức v2.6.0: Fix văng app ~5s sau khi đăng nhập (NSNull incoming_call), TikTok cuộn vô tận không dừng (cursor + tự mở chỗ), mượt hơn (luồng H.264 720p, Standby Player nạp sẵn, Rust chỉ tải trước video kế tiếp), lõi Rust Core v2.6 ẩn API Endpoint." || true
+              --title "SuperApp VN v2.7.0 Official — Real-Time Call, Incoming Notification & Screen Share" \
+              --notes "Bản Chính Thức v2.7.0: Gọi thời gian thực 100% (chỉ kết nối khi người nhận bấm Chấp nhận, bỏ hoàn toàn gọi ảo), Màn hình cuộc gọi đến + Thông báo Banner + nút Chấp nhận/Từ chối trên cả iPhone & Android, thoại 2 chiều G.711 μ-law & Chia sẻ Màn hình trực tiếp (ReplayKit iOS ↔ MediaProjection Android), lõi Rust Core v2.7 ẩn API Endpoint." || true
           fi
