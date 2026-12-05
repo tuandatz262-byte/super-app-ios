@@ -2,28 +2,96 @@ import SwiftUI
 import AVFoundation
 import UIKit
 
-/// Trình phát video toàn màn hình chuẩn TikTok (AVPlayerLayer `.resizeAspectFill`, tràn kín 100% 4 cạnh không viền đen).
+/// Trình phát video toàn màn hình chuẩn TikTok 120Hz:
+/// - Quan sát `isReadyForDisplay` bằng KVO để mượt hoá chuyển cảnh từ ảnh bìa sang khung hình video đầu tiên (0% chớp đen!).
+/// - Nhận chạm đơn / chạm đúp bằng UIKit Gesture không chặn luồng vuốt dọc của `UIPageViewController`.
 private struct FullScreenAVPlayerView: UIViewRepresentable {
     let player: AVPlayer
+    let onSingleTap: () -> Void
+    let onDoubleTap: (CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSingleTap: onSingleTap, onDoubleTap: onDoubleTap)
+    }
 
     func makeUIView(context: Context) -> PlayerLayerUIView {
         let view = PlayerLayerUIView()
-        view.backgroundColor = .black
+        view.backgroundColor = .clear
         view.playerLayer.videoGravity = .resizeAspectFill
-        view.playerLayer.player = player
+        view.attach(player: player)
+        context.coordinator.installGestures(on: view)
         return view
     }
 
     func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
-        if uiView.playerLayer.player !== player {
-            uiView.playerLayer.player = player
-        }
+        context.coordinator.onSingleTap = onSingleTap
+        context.coordinator.onDoubleTap = onDoubleTap
         uiView.playerLayer.videoGravity = .resizeAspectFill
+        uiView.attach(player: player)
+    }
+
+    final class Coordinator: NSObject {
+        var onSingleTap: () -> Void
+        var onDoubleTap: (CGPoint) -> Void
+
+        init(onSingleTap: @escaping () -> Void, onDoubleTap: @escaping (CGPoint) -> Void) {
+            self.onSingleTap = onSingleTap
+            self.onDoubleTap = onDoubleTap
+        }
+
+        func installGestures(on view: UIView) {
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.cancelsTouchesInView = false
+            doubleTap.delaysTouchesBegan = false
+
+            let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
+            singleTap.numberOfTapsRequired = 1
+            singleTap.cancelsTouchesInView = false
+            singleTap.delaysTouchesBegan = false
+            singleTap.require(toFail: doubleTap)
+
+            view.addGestureRecognizer(doubleTap)
+            view.addGestureRecognizer(singleTap)
+        }
+
+        @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onSingleTap()
+        }
+
+        @objc private func handleDoubleTap(_ gr: UITapGestureRecognizer) {
+            let pt = gr.location(in: gr.view)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onDoubleTap(pt)
+        }
     }
 
     final class PlayerLayerUIView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        private var readyObservation: NSKeyValueObservation?
+
+        func attach(player newPlayer: AVPlayer) {
+            guard playerLayer.player !== newPlayer else { return }
+            readyObservation?.invalidate()
+            alpha = 0
+            playerLayer.player = newPlayer
+
+            readyObservation = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+                guard layer.isReadyForDisplay else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.alpha < 1 else { return }
+                    UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                        self.alpha = 1
+                    }
+                }
+            }
+        }
+
+        deinit {
+            readyObservation?.invalidate()
+        }
     }
 }
 
@@ -707,62 +775,69 @@ private struct TikTokReelCard: View {
     let onOpenComments: () -> Void
     let onShare: () -> Void
 
-    @ObservedObject private var bridge = CoreBridge.shared
     @ObservedObject private var engine = TikTokSinglePlayerEngine.shared
     @State private var liked = false
     @State private var bookmarked = false
     @State private var showDoubleTapHeart = false
+    @State private var heartTapPoint: CGPoint = .zero
+    @State private var heartTilt: Double = -8
+    @State private var discSpinning = false
 
     private var isActiveCard: Bool {
         engine.activeVideoID == video.id
     }
 
     private var isCached: Bool {
-        bridge.prefetchedVideoIDs.contains(video.id) || (isActiveCard && engine.isPlayingLocalCache)
+        (isActiveCard && engine.isPlayingLocalCache)
+            || getCachedVideoPath(videoId: video.id, remoteUrl: video.playUrl).hasPrefix("/")
     }
 
     var body: some View {
         ZStack {
-            // 1. Video & ảnh bìa tràn kín 100% 4 cạnh màn hình — chỉ card đang active mới gắn vào Single AVPlayer!
+            // 1. Ảnh bìa giữ cố định làm nền + Video Player phủ mượt lên trên (0% chớp đen khi vuốt!)
             GeometryReader { geo in
                 ZStack {
                     Color.black
 
+                    if let url = URL(string: video.coverUrl), !video.coverUrl.isEmpty {
+                        AsyncImage(url: url) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .clipped()
+                            }
+                        }
+                    }
+
                     if isActiveCard, let player = engine.player {
-                        FullScreenAVPlayerView(player: player)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .clipped()
-                            .contentShape(Rectangle())
-                            .onTapGesture(count: 2) {
-                                liked = true
-                                SoundEffectEngine.shared.playMessageSent()
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) {
+                        FullScreenAVPlayerView(
+                            player: player,
+                            onSingleTap: {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                                    engine.togglePlayPause()
+                                }
+                            },
+                            onDoubleTap: { pt in
+                                heartTapPoint = pt
+                                heartTilt = Double.random(in: -16...16)
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.55)) {
+                                    liked = true
                                     showDoubleTapHeart = true
                                 }
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                                    withAnimation(.easeOut(duration: 0.25)) {
+                                SoundEffectEngine.shared.playMessageSent()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) {
+                                    withAnimation(.easeOut(duration: 0.22)) {
                                         showDoubleTapHeart = false
                                     }
                                 }
                             }
-                            .onTapGesture(count: 1) {
-                                engine.togglePlayPause()
-                            }
-                    } else {
-                        if let url = URL(string: video.coverUrl), !video.coverUrl.isEmpty {
-                            AsyncImage(url: url) { phase in
-                                if case .success(let image) = phase {
-                                    image
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: geo.size.width, height: geo.size.height)
-                                        .clipped()
-                                }
-                            }
-                        }
-                        if isActiveCard {
-                            ProgressView().tint(.white)
-                        }
+                        )
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                    } else if isActiveCard {
+                        ProgressView().tint(.white)
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -772,18 +847,30 @@ private struct TikTokReelCard: View {
 
             if isActiveCard && engine.isPausedByUser {
                 Image(systemName: "play.fill")
-                    .font(.system(size: 56))
-                    .foregroundColor(.white.opacity(0.84))
-                    .shadow(radius: 10)
+                    .font(.system(size: 58, weight: .bold))
+                    .foregroundColor(.white.opacity(0.88))
+                    .shadow(color: .black.opacity(0.55), radius: 12)
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
 
             if showDoubleTapHeart {
                 Image(systemName: "heart.fill")
-                    .font(.system(size: 92))
-                    .foregroundColor(.red)
-                    .shadow(color: .black.opacity(0.45), radius: 12)
-                    .scaleEffect(showDoubleTapHeart ? 1.1 : 0.4)
+                    .font(.system(size: 96))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [Color(red: 1.0, green: 0.18, blue: 0.38), .orange],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .shadow(color: .black.opacity(0.45), radius: 14)
+                    .scaleEffect(showDoubleTapHeart ? 1.12 : 0.35)
+                    .rotationEffect(.degrees(heartTilt))
+                    .position(
+                        x: heartTapPoint.x > 0 ? heartTapPoint.x : UIScreen.main.bounds.width * 0.5,
+                        y: heartTapPoint.y > 0 ? heartTapPoint.y : UIScreen.main.bounds.height * 0.45
+                    )
                     .allowsHitTesting(false)
             }
 
@@ -857,47 +944,83 @@ private struct TikTokReelCard: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    VStack(spacing: 16) {
+                    VStack(spacing: 15) {
                         reelActionButton(
                             icon: "heart.fill",
-                            color: liked ? .red : .white,
+                            color: liked ? Color(red: 1.0, green: 0.18, blue: 0.38) : .white,
+                            scale: liked ? 1.14 : 1.0,
                             label: formatCompactNumber(video.likesCount + (liked ? 1 : 0))
                         ) {
-                            liked.toggle()
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.55)) {
+                                liked.toggle()
+                            }
                             if liked { SoundEffectEngine.shared.playMessageSent() }
                         }
 
                         reelActionButton(
                             icon: "ellipsis.bubble.fill",
                             color: .white,
+                            scale: 1.0,
                             label: formatCompactNumber(video.commentsCount)
                         ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onOpenComments()
                         }
 
                         reelActionButton(
                             icon: "bookmark.fill",
                             color: bookmarked ? .yellow : .white,
+                            scale: bookmarked ? 1.12 : 1.0,
                             label: formatCompactNumber(video.sharesCount)
                         ) {
-                            bookmarked.toggle()
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.58)) {
+                                bookmarked.toggle()
+                            }
                         }
 
                         reelActionButton(
                             icon: "arrowshape.turn.up.right.fill",
                             color: .white,
+                            scale: 1.0,
                             label: "Chia sẻ"
                         ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onShare()
                         }
 
                         reelActionButton(
                             icon: engine.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                             color: engine.isMuted ? .orange : .white,
+                            scale: 1.0,
                             label: engine.isMuted ? "Tắt" : "Loa"
                         ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             engine.toggleMute()
                         }
+
+                        // Đĩa nhạc xoay mượt chuẩn TikTok
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color(white: 0.12), Color(white: 0.28), Color(white: 0.12)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 38, height: 38)
+                                .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1.2))
+                            UserAvatarView(url: video.authorAvatar, name: video.authorName, symbol: "music.note", size: 22)
+                        }
+                        .rotationEffect(.degrees(discSpinning && isActiveCard && !engine.isPausedByUser ? 360 : 0))
+                        .animation(
+                            isActiveCard && !engine.isPausedByUser
+                                ? .linear(duration: 5.5).repeatForever(autoreverses: false)
+                                : .default,
+                            value: discSpinning && isActiveCard && !engine.isPausedByUser
+                        )
                     }
                     .frame(width: 56)
                 }
@@ -905,14 +1028,18 @@ private struct TikTokReelCard: View {
                 .padding(.bottom, 16)
             }
         }
+        .onAppear {
+            discSpinning = true
+        }
     }
 
-    private func reelActionButton(icon: String, color: Color, label: String, action: @escaping () -> Void) -> some View {
+    private func reelActionButton(icon: String, color: Color, scale: CGFloat, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundColor(color)
+                    .scaleEffect(scale)
                     .shadow(color: .black.opacity(0.6), radius: 4, x: 0, y: 2)
                 Text(label)
                     .font(.system(size: 11, weight: .bold))

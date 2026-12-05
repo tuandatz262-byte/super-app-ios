@@ -17,7 +17,7 @@ struct FriendsAndSearchView: View {
                             Image(systemName: "person.2.badge.gearshape.fill")
                                 .font(.system(size: 36))
                                 .foregroundColor(.orange)
-                            Text("Đăng nhập bằng Gmail để tìm bạn bè theo @username, kết bạn và gọi CallKit trực tiếp!")
+                            Text("Đăng nhập bằng Số điện thoại hoặc @username để kết bạn và gọi CallKit trực tiếp!")
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
@@ -148,7 +148,7 @@ struct FriendsAndSearchView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $query, prompt: "Tìm bạn bằng @username, tên hoặc Gmail...")
+            .searchable(text: $query, prompt: "Tìm bạn bằng @username, tên hoặc SĐT...")
             .onChange(of: query) { newVal in
                 Task { await session.searchUsers(query: newVal) }
             }

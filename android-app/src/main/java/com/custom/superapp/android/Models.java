@@ -314,15 +314,33 @@ public final class Models {
         }
 
         public static TikTokVideo fromDirectTikWm(JSONObject item) {
+            return fromDirectTikWm(item, false);
+        }
+
+        public static TikTokVideo fromDirectTikWm(JSONObject item, boolean allowLarge) {
             if (item == null) return null;
-            // Ưu tiên luồng play 720p mượt nhẹ hơn hdplay (giảm RAM/GPU, mở nhanh 3x)
+            int size = item.optInt("size", 0);
+            int wmSize = item.optInt("wm_size", 0);
+            int duration = item.optInt("duration", 0);
+            int maxFastBytes = 14 * 1024 * 1024;
+
+            if (!allowLarge && duration > 180) return null;
+
             String play = item.optString("play", "");
+            if (!allowLarge && size > maxFastBytes) {
+                if (wmSize > 0 && wmSize <= maxFastBytes && !item.optString("wmplay", "").isEmpty()) {
+                    play = item.optString("wmplay", "");
+                } else {
+                    return null;
+                }
+            }
             if (play.isEmpty()) play = item.optString("wmplay", "");
             if (play.isEmpty()) play = item.optString("hdplay", "");
             if (play.isEmpty()) return null;
             if (play.startsWith("/")) play = "https://www.tikwm.com" + play;
 
             String cover = item.optString("cover", "");
+            if (cover.isEmpty()) cover = item.optString("origin_cover", "");
             if (cover.startsWith("/")) cover = "https://www.tikwm.com" + cover;
 
             JSONObject author = item.optJSONObject("author");

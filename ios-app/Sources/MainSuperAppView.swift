@@ -49,6 +49,9 @@ struct MainSuperAppView: View {
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: bridge.isInCall)
+        .onChange(of: selectedTab) { _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
         .sheet(isPresented: $bridge.showCallDashboard) {
             CallDashboardSheet()
         }

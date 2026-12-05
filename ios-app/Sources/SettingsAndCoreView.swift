@@ -13,6 +13,15 @@ struct SettingsAndCoreView: View {
     @State private var showAvatarPicker = false
     @State private var showCoverPicker = false
     @State private var isUploadingImage = false
+    @State private var telemetry = EngineTelemetry(
+        engineVersion: "Rust Core v2.6.0 Official",
+        dbSizeKb: 0,
+        totalLocalMessages: 0,
+        cacheFileCount: 0,
+        cacheTotalBytes: 0,
+        prefetchActive: false,
+        gamingVoiceActive: false
+    )
 
     private var user: UserProfile? { session.currentUser }
 
@@ -128,14 +137,13 @@ struct SettingsAndCoreView: View {
                     }
                     .padding(.horizontal, 14)
 
-                    // 4. Lõi Rust Core v2.5.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
+                    // 4. Lõi Rust Core v2.6.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("LÕI RUST CORE v2.5 OFFICIAL · HIỆU NĂNG & BẢO MẬT")
+                        Text("LÕI RUST CORE v2.6 OFFICIAL · HIỆU NĂNG & BẢO MẬT")
                             .font(.caption.bold())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 4)
 
-                        let telemetry = getEngineTelemetry()
                         VStack(spacing: 12) {
                             HStack {
                                 Label("Kết nối Cloud", systemImage: "checkmark.shield.fill")
@@ -263,6 +271,12 @@ struct SettingsAndCoreView: View {
             .onAppear {
                 perms.refreshStatuses()
                 bridge.refreshCacheStats()
+                DispatchQueue.global(qos: .utility).async {
+                    let latest = getEngineTelemetry()
+                    DispatchQueue.main.async {
+                        self.telemetry = latest
+                    }
+                }
                 Task {
                     await session.checkHealth()
                     await session.refreshMe()

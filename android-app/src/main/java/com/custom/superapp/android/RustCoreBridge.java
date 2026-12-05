@@ -50,7 +50,7 @@ public final class RustCoreBridge {
                 return nativeGetEngineVersion();
             } catch (Throwable ignored) {}
         }
-        return "Rust Core v2.3.0 (WAL + LRU50 + E2E)";
+        return "Rust Core v2.6.0 Official (120Hz Smooth · WAL · E2E)";
     }
 
     /**
@@ -75,7 +75,7 @@ public final class RustCoreBridge {
     }
 
     /**
-     * Bộ lập kế hoạch hàng đợi TikTok 20 -> +20 -> xoá 20 cũ, giữ tối đa 50 video (100% đồng nhất với iPhone).
+     * Bộ lập kế hoạch hàng đợi TikTok v2.6.0 (tải trước idx+1..idx+3, cửa sổ 140 mượt 0% khựng, đồng nhất iPhone).
      */
     public static WindowPlan planVideoWindow(int totalCount, int currentIndex) {
         if (NATIVE_LOADED) {
@@ -92,13 +92,13 @@ public final class RustCoreBridge {
                 }
             } catch (Throwable ignored) {}
         }
-        final int batch = 20;
-        final int maxWindow = 50;
-        int evict = (currentIndex >= batch + 1 && totalCount >= batch + 2) ? batch : 0;
+        final int evictBatch = 40;
+        final int maxWindow = 140;
+        int evict = (currentIndex >= 90 && totalCount >= 120) ? evictBatch : 0;
         int remaining = Math.max(0, totalCount - evict);
         int adjIdx = Math.max(0, currentIndex - evict);
-        boolean shouldFetch = remaining < maxWindow && (remaining <= batch + 10 || adjIdx + 8 >= remaining);
-        int pStart = adjIdx;
+        boolean shouldFetch = remaining < maxWindow && (remaining <= 25 || adjIdx + 12 >= remaining);
+        int pStart = Math.min(remaining, adjIdx + 1);
         int pEnd = Math.min(remaining, adjIdx + 3);
         return new WindowPlan(evict, shouldFetch, pStart, pEnd);
     }

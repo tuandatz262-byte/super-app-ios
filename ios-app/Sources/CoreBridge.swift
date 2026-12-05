@@ -126,23 +126,32 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
     }
 
     func reloadRoomsAndCache() {
-        let loadedRooms = getChatRooms()
         let stats = getVideoCacheStats()
-        DispatchQueue.main.async {
-            self.rooms = loadedRooms
-            for room in loadedRooms where self.messagesByChat[room.id] == nil {
-                self.messagesByChat[room.id] = getLocalMessages(chatId: room.id, limit: 150)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let loadedRooms = getChatRooms()
+            var preloaded: [String: [ChatMessage]] = [:]
+            for room in loadedRooms {
+                preloaded[room.id] = getLocalMessages(chatId: room.id, limit: 150)
             }
-            self.cacheFileCount = stats.fileCount
-            self.cacheTotalBytes = stats.totalBytes
-            self.prefetchPaused = stats.prefetchPaused
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.rooms = loadedRooms
+                for (rid, msgs) in preloaded where self.messagesByChat[rid] == nil {
+                    self.messagesByChat[rid] = msgs
+                }
+                self.cacheFileCount = stats.fileCount
+                self.cacheTotalBytes = stats.totalBytes
+                self.prefetchPaused = stats.prefetchPaused
+            }
         }
     }
 
     func loadMessages(for chatId: String) {
-        let loaded = getLocalMessages(chatId: chatId, limit: 200)
-        DispatchQueue.main.async {
-            self.messagesByChat[chatId] = loaded
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let loaded = getLocalMessages(chatId: chatId, limit: 200)
+            DispatchQueue.main.async {
+                self?.messagesByChat[chatId] = loaded
+            }
         }
     }
 
@@ -313,6 +322,13 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
             self.cacheFileCount = stats.fileCount
             self.cacheTotalBytes = stats.totalBytes
             self.prefetchPaused = stats.prefetchPaused
+        }
+    }
+
+    func markVideosEvicted(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        DispatchQueue.main.async {
+            self.prefetchedVideoIDs.subtract(ids)
         }
     }
 

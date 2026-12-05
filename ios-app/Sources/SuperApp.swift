@@ -12,13 +12,16 @@ struct SuperAppEntry: App {
 
     var body: some Scene {
         WindowGroup {
-            Group {
+            ZStack {
                 if session.isSignedIn {
                     MainSuperAppView()
+                        .transition(.opacity.combined(with: .scale(scale: 0.985)))
                 } else {
                     AuthFlowView()
+                        .transition(.opacity)
                 }
             }
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: session.isSignedIn)
             .preferredColorScheme(bridge.preferredScheme)
             .fullScreenCover(isPresented: $perms.shouldShowOnboarding) {
                 PermissionOnboardingView()

@@ -344,8 +344,12 @@ public final class TikTokTabView extends FrameLayout {
     }
 
     private void animateSwipeTransition(boolean up) {
-        textureView.setTranslationY(up ? 110f : -110f);
-        textureView.animate().translationY(0f).setDuration(190).start();
+        textureView.setTranslationY(up ? 96f : -96f);
+        textureView.animate()
+                .translationY(0f)
+                .setDuration(180)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                .start();
     }
 
     private void bindCurrentVideo(boolean startPlayback) {
@@ -355,7 +359,7 @@ public final class TikTokTabView extends FrameLayout {
         isPausedByUser = false;
         pauseIcon.setVisibility(View.GONE);
 
-        // Kích hoạt sliding window: 20 -> +20 -> xoá 20 cũ, giữ max 50 & <= 50MB đĩa
+        // Kích hoạt hàng đợi mượt v2.6.0 (tải trước kế tiếp, không dịch chỉ mục sớm, <= 50MB đĩa)
         int adjustedIdx = api.handleTikTokViewed(v.id, this::refreshCounters);
         if (adjustedIdx >= 0) currentIndex = adjustedIdx;
 
@@ -379,6 +383,8 @@ public final class TikTokTabView extends FrameLayout {
         bookmarkIconTv.setTextColor(bookmarkedIds.contains(v.id) ? 0xFFFACC15 : Color.WHITE);
         shareCountTv.setText(Models.formatCompactNumber(v.sharesCount));
 
+        coverImage.animate().cancel();
+        coverImage.setAlpha(1f);
         coverImage.setVisibility(View.VISIBLE);
         coverImage.setImageDrawable(null);
         if (!v.coverUrl.isEmpty()) {
@@ -452,9 +458,10 @@ public final class TikTokTabView extends FrameLayout {
                     return;
                 }
                 loadingSpinner.setVisibility(View.GONE);
-                coverImage.setVisibility(View.GONE);
                 applyCenterCrop();
                 if (!isPausedByUser) p.start();
+                coverImage.animate().alpha(0f).setDuration(140)
+                        .withEndAction(() -> coverImage.setVisibility(View.GONE)).start();
             });
             mp.setOnErrorListener((p, what, extra) -> {
                 loadingSpinner.setVisibility(View.GONE);
@@ -508,7 +515,11 @@ public final class TikTokTabView extends FrameLayout {
             isPausedByUser = !isPausedByUser;
             if (isPausedByUser) {
                 mediaPlayer.pause();
+                pauseIcon.setScaleX(0.7f);
+                pauseIcon.setScaleY(0.7f);
+                pauseIcon.setAlpha(0f);
                 pauseIcon.setVisibility(View.VISIBLE);
+                pauseIcon.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(150).start();
             } else {
                 mediaPlayer.start();
                 pauseIcon.setVisibility(View.GONE);
@@ -526,6 +537,10 @@ public final class TikTokTabView extends FrameLayout {
         }
         boolean liked = likedIds.contains(v.id);
         likeIconTv.setTextColor(liked ? UiKit.RED : Color.WHITE);
+        likeIconTv.setScaleX(0.75f);
+        likeIconTv.setScaleY(0.75f);
+        likeIconTv.animate().scaleX(1f).scaleY(1f).setDuration(220)
+                .setInterpolator(new android.view.animation.OvershootInterpolator(2.2f)).start();
         likeCountTv.setText(Models.formatCompactNumber(v.likesCount + (liked ? 1 : 0)));
     }
 
@@ -538,10 +553,11 @@ public final class TikTokTabView extends FrameLayout {
         likeCountTv.setText(Models.formatCompactNumber(v.likesCount + 1));
 
         heartBurst.setVisibility(View.VISIBLE);
-        heartBurst.setScaleX(0.4f);
-        heartBurst.setScaleY(0.4f);
+        heartBurst.setScaleX(0.35f);
+        heartBurst.setScaleY(0.35f);
         heartBurst.setAlpha(1f);
-        heartBurst.animate().scaleX(1.25f).scaleY(1.25f).alpha(0f).setDuration(550)
+        heartBurst.animate().scaleX(1.2f).scaleY(1.2f).alpha(0f).setDuration(520)
+                .setInterpolator(new android.view.animation.OvershootInterpolator(1.8f))
                 .withEndAction(() -> heartBurst.setVisibility(View.GONE)).start();
     }
 

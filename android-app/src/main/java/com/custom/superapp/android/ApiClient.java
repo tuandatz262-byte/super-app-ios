@@ -50,11 +50,12 @@ public final class ApiClient {
     public final List<Models.TikTokVideo> tiktokVideos = new ArrayList<>();
     public String tiktokSourceLabel = "TikTok VN";
     private final List<String> recentSeenTikTokIds = new ArrayList<>();
-    private final int tikTokBatchSize = 20;
-    private final int tikTokMaxWindowSize = 50;
-    private static final String[] VN_TOPICS = {
-            "vietnam", "xuhuong", "hai huoc", "nhac remix", "gaming", "du lich",
-            "am thuc", "cong nghe", "xe do", "bong da", "lien quan", "chill"
+    private final Map<String, String> cachedChallengeIds = new HashMap<>();
+    private final int tikTokBatchSize = 22;
+    private final int tikTokMaxWindowSize = 140;
+    private static final String[] VN_CHALLENGE_IDS = {
+            "1604496473403393", "84329426", "57577487", "1592807407865858",
+            "1629672722739202", "1608116289805313", "34162206", "1607911407427585", "198118"
     };
     private int tikTokFeedRound = 0;
     private volatile boolean isFetchingMoreTikTok = false;
@@ -707,13 +708,12 @@ public final class ApiClient {
                     if (seen.add(v.id)) unique.add(v);
                 }
                 if (unique.size() < 16) {
-                    List<Models.TikTokVideo> extra = fetchDirectTikWmSearchSync("vietnam", tikTokBatchSize);
-                    if (extra != null) {
-                        for (Models.TikTokVideo v : extra) {
-                            if (seen.add(v.id)) {
-                                unique.add(v);
-                                if (unique.size() >= tikTokBatchSize) break;
-                            }
+                    try { Thread.sleep(1150); } catch (InterruptedException ignored) {}
+                    List<Models.TikTokVideo> extra = fetchDirectTikWmChallengePostsSync(VN_CHALLENGE_IDS[0], 25, 0);
+                    for (Models.TikTokVideo v : extra) {
+                        if (seen.add(v.id)) {
+                            unique.add(v);
+                            if (unique.size() >= tikTokBatchSize) break;
                         }
                     }
                 }
@@ -722,16 +722,16 @@ public final class ApiClient {
                     isLoadingTikTok = false;
                     if (!finalBatch.isEmpty()) {
                         tiktokVideos.clear();
-                        List<Models.TikTokVideo> first20 = finalBatch.subList(0, Math.min(tikTokBatchSize, finalBatch.size()));
-                        tiktokVideos.addAll(first20);
+                        List<Models.TikTokVideo> firstBatch = finalBatch.subList(0, Math.min(tikTokBatchSize, finalBatch.size()));
+                        tiktokVideos.addAll(firstBatch);
                         List<String> ids = new ArrayList<>();
-                        for (Models.TikTokVideo v : first20) ids.add(v.id);
+                        for (Models.TikTokVideo v : firstBatch) ids.add(v.id);
                         rememberSeenIds(ids);
                         tiktokSourceLabel = "TikTok VN";
                         if (onInitialLoaded != null) onInitialLoaded.run();
                         // Chỉ cập nhật bộ đếm nền — KHÔNG BAO GIỜ gọi lại onInitialLoaded làm reset về video đầu!
                         prefetchAround(0, onMetaUpdated);
-                        mainHandler.postDelayed(() -> appendNextTikTokBatch(region, onMetaUpdated), 1300);
+                        mainHandler.postDelayed(() -> appendNextTikTokBatch(region, onMetaUpdated), 1350);
                     } else if (tiktokVideos.isEmpty()) {
                         Models.TikTokVideo demo = new Models.TikTokVideo();
                         demo.id = "reel_demo_01";
@@ -753,7 +753,7 @@ public final class ApiClient {
     }
 
     /**
-     * Điều phối hàng đợi 20 -> +20 -> xoá 20 cũ (tối đa 50 video) trực tiếp bằng lõi RustCoreBridge.planVideoWindow.
+     * Điều phối hàng đợi mượt vô tận trực tiếp bằng lõi RustCoreBridge.planVideoWindow.
      */
     public int handleTikTokViewed(String videoId, Runnable onUpdated) {
         int idx = findVideoIndex(videoId);
@@ -783,8 +783,8 @@ public final class ApiClient {
             localStore.prefetchUpcoming(new ArrayList<>(tiktokVideos.subList(start, end)), onUpdated);
         }
 
-        if (plan.shouldFetchMore || idx >= tiktokVideos.size() - 6) {
-            appendNextTikTokBatch("VN", idx >= tiktokVideos.size() - 4, onUpdated);
+        if (plan.shouldFetchMore || idx >= tiktokVideos.size() - 10) {
+            appendNextTikTokBatch("VN", tiktokVideos.size() >= tikTokMaxWindowSize - 8, onUpdated);
         }
         return idx;
     }
@@ -795,11 +795,11 @@ public final class ApiClient {
 
     public void appendNextTikTokBatch(String region, boolean forceRoom, Runnable onUpdated) {
         if (isFetchingMoreTikTok) return;
-        // Luôn mở chỗ trống khi cuộn sâu (tránh kẹt trần 50 video làm dừng tải tiếp)
-        if ((forceRoom || tiktokVideos.size() >= tikTokMaxWindowSize - 4) && tiktokVideos.size() > 20) {
+        // Chỉ dọn 40 mục cũ khi vượt 130 video để không bao giờ dịch chỉ mục sớm
+        if ((forceRoom || tiktokVideos.size() >= tikTokMaxWindowSize - 8) && tiktokVideos.size() > 60) {
             Set<String> evicted = new HashSet<>();
             List<String> seenAdd = new ArrayList<>();
-            for (int i = 0; i < 12; i++) {
+            for (int i = 0; i < 40; i++) {
                 String id = tiktokVideos.remove(0).id;
                 evicted.add(id);
                 seenAdd.add(id);
@@ -817,19 +817,19 @@ public final class ApiClient {
 
         runAsync(() -> {
             try {
-                List<Models.TikTokVideo> incoming = fetchTikTokBatchSync(region, tikTokBatchSize, round);
+                List<Models.TikTokVideo> incoming = fetchTikTokBatchSync(region, 25, round);
                 int freshCount = 0;
                 for (Models.TikTokVideo v : incoming) {
                     if (!knownSnapshot.contains(v.id)) freshCount++;
                 }
                 if (freshCount < Math.min(8, roomLeft)) {
-                    String topic = VN_TOPICS[round % VN_TOPICS.length];
-                    int searchCursor = (round / VN_TOPICS.length) * 20;
-                    List<Models.TikTokVideo> extra = fetchDirectTikWmSearchSync(topic, tikTokBatchSize, searchCursor);
+                    String cid = VN_CHALLENGE_IDS[round % VN_CHALLENGE_IDS.length];
+                    int pageCursor = (round / VN_CHALLENGE_IDS.length) * 25;
+                    try { Thread.sleep(1150); } catch (InterruptedException ignored) {}
+                    List<Models.TikTokVideo> extra = fetchDirectTikWmChallengePostsSync(cid, 25, pageCursor);
                     if (extra.isEmpty()) {
-                        // TikWM giới hạn 1 req/giây -> nghỉ 1.1s rồi thử chủ đề kế tiếp
-                        try { Thread.sleep(1100); } catch (InterruptedException ignored) {}
-                        extra = fetchDirectTikWmSearchSync(VN_TOPICS[(round + 1) % VN_TOPICS.length], tikTokBatchSize, searchCursor);
+                        try { Thread.sleep(1150); } catch (InterruptedException ignored) {}
+                        extra = fetchDirectTikWmFeedSync(region, 30);
                     }
                     incoming.addAll(extra);
                 }
@@ -887,19 +887,19 @@ public final class ApiClient {
             try {
                 Map<String, String> q = new HashMap<>();
                 q.put("q", trimmed);
-                q.put("count", "20");
+                q.put("count", "22");
                 JSONObject j = requestSync("GET", "/tiktok/search", q, null, false);
                 found = Models.TikTokVideo.listFromJson(j.optJSONArray("videos"));
             } catch (Exception ignored) {}
             if (found.isEmpty()) {
-                found = fetchDirectTikWmSearchSync(trimmed, 20);
+                found = searchDirectTikWmChallengeSync(trimmed, 25, 0);
             }
             final List<Models.TikTokVideo> result = found;
             mainHandler.post(() -> {
                 if (!result.isEmpty()) {
                     tiktokVideos.clear();
                     tiktokVideos.addAll(result);
-                    tiktokSourceLabel = "#" + trimmed;
+                    tiktokSourceLabel = "#" + trimmed.replace("#", "");
                     prefetchAround(0, onUpdated);
                     if (onUpdated != null) onUpdated.run();
                 }
@@ -924,7 +924,7 @@ public final class ApiClient {
                     String api = "https://www.tikwm.com/api/?url=" + URLEncoder.encode(clean, "UTF-8") + "&hd=1";
                     String raw = httpGetSimple(api);
                     JSONObject root = new JSONObject(raw);
-                    resolved = Models.TikTokVideo.fromDirectTikWm(root.optJSONObject("data"));
+                    resolved = Models.TikTokVideo.fromDirectTikWm(root.optJSONObject("data"), true);
                 } catch (Exception ignored) {}
             }
 
@@ -1043,15 +1043,19 @@ public final class ApiClient {
             q.put("count", String.valueOf(count));
             q.put("cursor", String.valueOf(cursor));
             JSONObject j = requestSync("GET", "/tiktok/feed", q, null, false);
-            List<Models.TikTokVideo> list = Models.TikTokVideo.listFromJson(j.optJSONArray("videos"));
-            if (!list.isEmpty()) return list;
+            if (!"fallback".equals(j.optString("source", ""))) {
+                List<Models.TikTokVideo> list = Models.TikTokVideo.listFromJson(j.optJSONArray("videos"));
+                if (!list.isEmpty()) return list;
+            }
         } catch (Exception ignored) {}
         if (cursor > 0) {
-            List<Models.TikTokVideo> searched = fetchDirectTikWmSearchSync(
-                    VN_TOPICS[cursor % VN_TOPICS.length], count, (cursor / VN_TOPICS.length) * 20);
-            if (!searched.isEmpty()) return searched;
+            String cid = VN_CHALLENGE_IDS[(cursor - 1) % VN_CHALLENGE_IDS.length];
+            int offset = ((cursor - 1) / VN_CHALLENGE_IDS.length) * 25;
+            List<Models.TikTokVideo> ch = fetchDirectTikWmChallengePostsSync(cid, 25, offset);
+            if (!ch.isEmpty()) return ch;
+            try { Thread.sleep(1150); } catch (InterruptedException ignored) {}
         }
-        return fetchDirectTikWmFeedSync(region, count);
+        return fetchDirectTikWmFeedSync(region, 30);
     }
 
     private List<Models.TikTokVideo> fetchDirectTikWmFeedSync(String region, int count) {
@@ -1070,15 +1074,11 @@ public final class ApiClient {
         return out;
     }
 
-    private List<Models.TikTokVideo> fetchDirectTikWmSearchSync(String keyword, int count) {
-        return fetchDirectTikWmSearchSync(keyword, count, 0);
-    }
-
-    private List<Models.TikTokVideo> fetchDirectTikWmSearchSync(String keyword, int count, int cursor) {
+    private List<Models.TikTokVideo> fetchDirectTikWmChallengePostsSync(String challengeId, int count, int cursor) {
         List<Models.TikTokVideo> out = new ArrayList<>();
         try {
-            String raw = httpGetSimple("https://www.tikwm.com/api/feed/search?keywords="
-                    + URLEncoder.encode(keyword, "UTF-8") + "&count=" + count + "&cursor=" + Math.max(0, cursor));
+            String raw = httpGetSimple("https://www.tikwm.com/api/challenge/posts?challenge_id="
+                    + URLEncoder.encode(challengeId, "UTF-8") + "&count=" + count + "&cursor=" + Math.max(0, cursor));
             JSONObject root = new JSONObject(raw);
             JSONObject data = root.optJSONObject("data");
             JSONArray arr = data != null ? data.optJSONArray("videos") : null;
@@ -1090,6 +1090,34 @@ public final class ApiClient {
             }
         } catch (Exception ignored) {}
         return out;
+    }
+
+    private List<Models.TikTokVideo> searchDirectTikWmChallengeSync(String keyword, int count, int cursor) {
+        String clean = keyword == null ? "" : keyword.replace("#", "").replace(" ", "").toLowerCase();
+        if (clean.isEmpty()) return fetchDirectTikWmFeedSync("VN", count);
+        String cid = cachedChallengeIds.get(clean);
+        if (cid == null || cid.isEmpty()) {
+            try {
+                String raw = httpGetSimple("https://www.tikwm.com/api/challenge/search?keywords="
+                        + URLEncoder.encode(clean, "UTF-8") + "&count=3");
+                JSONObject root = new JSONObject(raw);
+                JSONObject data = root.optJSONObject("data");
+                JSONArray ch = data != null ? data.optJSONArray("challenge_list") : null;
+                if (ch != null && ch.length() > 0) {
+                    JSONObject first = ch.optJSONObject(0);
+                    if (first != null) {
+                        cid = first.optString("id", "");
+                        if (!cid.isEmpty()) cachedChallengeIds.put(clean, cid);
+                    }
+                }
+            } catch (Exception ignored) {}
+            try { Thread.sleep(1150); } catch (InterruptedException ignored) {}
+        }
+        if (cid != null && !cid.isEmpty()) {
+            List<Models.TikTokVideo> out = fetchDirectTikWmChallengePostsSync(cid, count, cursor);
+            if (!out.isEmpty()) return out;
+        }
+        return fetchDirectTikWmFeedSync("VN", count);
     }
 
     private String httpGetSimple(String urlStr) throws Exception {

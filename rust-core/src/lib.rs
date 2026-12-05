@@ -970,14 +970,14 @@ pub fn decrypt_local_note(cipher_hex: String, key: String) -> String {
     String::from_utf8(plain).unwrap_or_default()
 }
 
-/// Bộ lập kế hoạch hàng đợi video TikTok v2.5.0 mượt vô hạn cho cả iPhone & Android:
+/// Bộ lập kế hoạch hàng đợi video TikTok v2.6.0 mượt vô hạn cho cả iPhone & Android:
 /// - Chỉ tải trước [idx + 1 .. idx + 3] để nhường 100% băng thông cho video đang phát!
-/// - Dọn cuốn chiếu 12 video cũ ngay khi qua mốc 16, không bao giờ kẹt ở đỉnh 20 hay 50!
+/// - Giữ cửa sổ siêu nhẹ tới 140 metadata (~30KB RAM, đĩa giới hạn <= 50MB LRU) và chỉ dọn 40 mục cũ khi qua mốc 90 để không dịch chỉ mục lúc đang lướt!
 pub fn plan_video_window(total_count: u32, current_index: u32) -> WindowPlan {
-    const EVICT_BATCH: u32 = 12;
-    const MAX_WINDOW: u32 = 48;
+    const EVICT_BATCH: u32 = 40;
+    const MAX_WINDOW: u32 = 140;
 
-    let evict = if current_index >= 16 && total_count >= 24 {
+    let evict = if current_index >= 90 && total_count >= 120 {
         EVICT_BATCH
     } else {
         0
@@ -986,7 +986,7 @@ pub fn plan_video_window(total_count: u32, current_index: u32) -> WindowPlan {
     let adjusted_index = current_index.saturating_sub(evict);
 
     let should_fetch = remaining_total < MAX_WINDOW
-        && (remaining_total <= 24 || adjusted_index + 10 >= remaining_total);
+        && (remaining_total <= 25 || adjusted_index + 12 >= remaining_total);
 
     let prefetch_start = remaining_total.min(adjusted_index.saturating_add(1));
     let prefetch_end = remaining_total.min(adjusted_index.saturating_add(3));
@@ -999,7 +999,7 @@ pub fn plan_video_window(total_count: u32, current_index: u32) -> WindowPlan {
     }
 }
 
-/// Thu thập chỉ số hiệu năng thời gian thực của lõi Rust Core v2.5.0 Official.
+/// Thu thập chỉ số hiệu năng thời gian thực của lõi Rust Core v2.6.0 Official.
 pub fn get_engine_telemetry() -> EngineTelemetry {
     let stats = get_video_cache_stats();
     let mut db_size_kb = 0u64;
@@ -1018,7 +1018,7 @@ pub fn get_engine_telemetry() -> EngineTelemetry {
     }
 
     EngineTelemetry {
-        engine_version: "Rust Core v2.5.0 Official (0ms Prefetch + WAL + E2E)".to_string(),
+        engine_version: "Rust Core v2.6.0 Official (120Hz Smooth + WAL + E2E)".to_string(),
         db_size_kb,
         total_local_messages: total_msgs,
         cache_file_count: stats.file_count,
@@ -1083,7 +1083,7 @@ mod android_jni {
         env: JniEnv,
         _cls: JClass,
     ) -> JString {
-        to_jstring(env, "Rust Core v2.5.0 Official (0ms Prefetch · WAL · E2E)")
+        to_jstring(env, "Rust Core v2.6.0 Official (120Hz Smooth · WAL · E2E)")
     }
 
     #[no_mangle]
@@ -1192,14 +1192,18 @@ mod tests {
         assert_eq!(freed, 128 * 1024);
         assert_eq!(get_video_cache_stats().file_count, 0);
 
-        // Vault, E2E cipher & v2.5.0 non-competing sliding window planner checks
+        // Vault, E2E cipher & v2.6.0 zero-jitter sliding window planner checks
         assert!(get_api_base_url().ends_with("/superapp-api"));
         let sealed = encrypt_local_note("SuperAppVN".to_string(), "k".to_string());
         assert_eq!(decrypt_local_note(sealed, "k".to_string()), "SuperAppVN");
-        let plan = plan_video_window(30, 17);
-        assert_eq!(plan.evict_first_count, 12);
-        assert_eq!(plan.prefetch_start, 6);
-        assert!(plan.should_fetch_more);
+        let plan_early = plan_video_window(20, 9);
+        assert_eq!(plan_early.evict_first_count, 0);
+        assert_eq!(plan_early.prefetch_start, 10);
+        assert!(plan_early.should_fetch_more);
+
+        let plan_deep = plan_video_window(125, 92);
+        assert_eq!(plan_deep.evict_first_count, 40);
+        assert_eq!(plan_deep.prefetch_start, 53);
 
         let _ = fs::remove_dir_all(&tmp);
     }

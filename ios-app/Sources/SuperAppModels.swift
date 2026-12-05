@@ -77,6 +77,33 @@ struct UserProfile: Codable, Equatable {
     }
 }
 
+private extension KeyedDecodingContainer {
+    func flexString(_ key: Key, default def: String = "") -> String {
+        if let s = try? decode(String.self, forKey: key) { return s }
+        if let i = try? decode(Int64.self, forKey: key) { return String(i) }
+        return def
+    }
+
+    func flexInt(_ key: Key, default def: Int = 0) -> Int {
+        if let i = try? decode(Int.self, forKey: key) { return i }
+        if let s = try? decode(String.self, forKey: key), let i = Int(s) { return i }
+        return def
+    }
+
+    func flexInt64(_ key: Key, default def: Int64 = 0) -> Int64 {
+        if let i = try? decode(Int64.self, forKey: key) { return i }
+        if let s = try? decode(String.self, forKey: key), let i = Int64(s) { return i }
+        return def
+    }
+
+    func flexBool(_ key: Key, default def: Bool = false) -> Bool {
+        if let b = try? decode(Bool.self, forKey: key) { return b }
+        if let i = try? decode(Int.self, forKey: key) { return i != 0 }
+        if let s = try? decode(String.self, forKey: key) { return s == "1" || s.lowercased() == "true" }
+        return def
+    }
+}
+
 struct PublicUser: Codable, Identifiable, Equatable {
     let id: String
     let username: String
@@ -93,6 +120,19 @@ struct PublicUser: Codable, Identifiable, Equatable {
         case avatarUrl = "avatar_url"
         case statusText = "status_text"
         case isOnline = "is_online"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.flexString(.id, default: UUID().uuidString)
+        username = c.flexString(.username)
+        let dn = c.flexString(.displayName)
+        displayName = dn.isEmpty ? username : dn
+        avatarUrl = c.flexString(.avatarUrl)
+        bio = c.flexString(.bio)
+        statusText = c.flexString(.statusText)
+        isOnline = c.flexBool(.isOnline)
+        relation = c.flexString(.relation, default: "none")
     }
 }
 
@@ -124,6 +164,23 @@ struct RemoteChat: Codable, Identifiable, Equatable {
         case lastMessage = "last_message"
         case lastTimestamp = "last_timestamp"
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.flexString(.id, default: UUID().uuidString)
+        name = c.flexString(.name, default: "Hội thoại")
+        description = c.flexString(.description)
+        avatarUrl = c.flexString(.avatarUrl)
+        avatarSymbol = c.flexString(.avatarSymbol, default: "bubble.left.and.bubble.right.fill")
+        isGroup = c.flexBool(.isGroup)
+        isVoiceSquad = c.flexBool(.isVoiceSquad)
+        memberCount = c.flexInt(.memberCount, default: 1)
+        peerUserId = c.flexString(.peerUserId)
+        peerUsername = c.flexString(.peerUsername)
+        isOnline = c.flexBool(.isOnline)
+        lastMessage = c.flexString(.lastMessage)
+        lastTimestamp = c.flexInt64(.lastTimestamp)
+    }
 }
 
 struct RemoteMessage: Codable, Identifiable, Equatable {
@@ -150,16 +207,16 @@ struct RemoteMessage: Codable, Identifiable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        chatId = (try? c.decode(String.self, forKey: .chatId)) ?? ""
-        senderId = (try? c.decode(String.self, forKey: .senderId)) ?? ""
-        senderName = (try? c.decode(String.self, forKey: .senderName)) ?? "Thành viên"
-        senderUsername = (try? c.decode(String.self, forKey: .senderUsername)) ?? ""
-        senderAvatar = (try? c.decode(String.self, forKey: .senderAvatar)) ?? ""
-        content = (try? c.decode(String.self, forKey: .content)) ?? ""
-        imageUrl = (try? c.decode(String.self, forKey: .imageUrl)) ?? ""
+        id = c.flexString(.id, default: UUID().uuidString)
+        chatId = c.flexString(.chatId)
+        senderId = c.flexString(.senderId)
+        senderName = c.flexString(.senderName, default: "Thành viên")
+        senderUsername = c.flexString(.senderUsername)
+        senderAvatar = c.flexString(.senderAvatar)
+        content = c.flexString(.content)
+        imageUrl = c.flexString(.imageUrl)
         reactions = (try? c.decode([String: Int].self, forKey: .reactions)) ?? [:]
-        timestamp = (try? c.decode(Int64.self, forKey: .timestamp)) ?? 0
+        timestamp = c.flexInt64(.timestamp)
     }
 }
 
@@ -187,6 +244,21 @@ struct FeedPost: Codable, Identifiable, Equatable {
         case isLiked = "is_liked"
         case commentsCount = "comments_count"
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.flexString(.id, default: UUID().uuidString)
+        authorId = c.flexString(.authorId)
+        authorName = c.flexString(.authorName, default: "Thành viên")
+        authorUsername = c.flexString(.authorUsername)
+        authorAvatar = c.flexString(.authorAvatar)
+        content = c.flexString(.content)
+        imageUrl = c.flexString(.imageUrl)
+        likesCount = c.flexInt(.likesCount)
+        isLiked = c.flexBool(.isLiked)
+        commentsCount = c.flexInt(.commentsCount)
+        timestamp = c.flexInt64(.timestamp)
+    }
 }
 
 struct PostComment: Codable, Identifiable, Equatable {
@@ -202,6 +274,16 @@ struct PostComment: Codable, Identifiable, Equatable {
         case authorName = "author_name"
         case authorUsername = "author_username"
         case authorAvatar = "author_avatar"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.flexString(.id, default: UUID().uuidString)
+        authorName = c.flexString(.authorName, default: "Thành viên")
+        authorUsername = c.flexString(.authorUsername)
+        authorAvatar = c.flexString(.authorAvatar)
+        content = c.flexString(.content)
+        timestamp = c.flexInt64(.timestamp)
     }
 }
 
@@ -229,6 +311,50 @@ struct TikTokVideo: Codable, Identifiable, Equatable {
         case likesCount = "likes_count"
         case commentsCount = "comments_count"
         case sharesCount = "shares_count"
+    }
+
+    init(
+        id: String,
+        playUrl: String,
+        coverUrl: String,
+        authorUsername: String,
+        authorName: String,
+        authorAvatar: String,
+        title: String,
+        musicTitle: String,
+        likesCount: Int,
+        commentsCount: Int,
+        sharesCount: Int
+    ) {
+        self.id = id
+        self.playUrl = playUrl
+        self.coverUrl = coverUrl
+        self.authorUsername = authorUsername
+        self.authorName = authorName
+        self.authorAvatar = authorAvatar
+        self.title = title
+        self.musicTitle = musicTitle
+        self.likesCount = likesCount
+        self.commentsCount = commentsCount
+        self.sharesCount = sharesCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        playUrl = c.flexString(.playUrl)
+        guard !playUrl.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .playUrl, in: c, debugDescription: "Empty play_url")
+        }
+        id = c.flexString(.id, default: "tt_\(UUID().uuidString.prefix(8))")
+        coverUrl = c.flexString(.coverUrl)
+        authorUsername = c.flexString(.authorUsername, default: "@tiktok_vn")
+        authorName = c.flexString(.authorName, default: authorUsername)
+        authorAvatar = c.flexString(.authorAvatar)
+        title = c.flexString(.title)
+        musicTitle = c.flexString(.musicTitle, default: "Âm thanh gốc")
+        likesCount = c.flexInt(.likesCount)
+        commentsCount = c.flexInt(.commentsCount)
+        sharesCount = c.flexInt(.sharesCount)
     }
 
     func toRustVideoItem() -> VideoItem {
@@ -259,6 +385,38 @@ struct TikTokComment: Codable, Identifiable, Equatable {
         case authorAvatar = "author_avatar"
         case likesCount = "likes_count"
     }
+
+    init(
+        id: String,
+        authorName: String,
+        authorUsername: String,
+        authorAvatar: String,
+        content: String,
+        likesCount: Int,
+        timestamp: Int64,
+        source: String
+    ) {
+        self.id = id
+        self.authorName = authorName
+        self.authorUsername = authorUsername
+        self.authorAvatar = authorAvatar
+        self.content = content
+        self.likesCount = likesCount
+        self.timestamp = timestamp
+        self.source = source
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.flexString(.id, default: "ttc_\(UUID().uuidString.prefix(8))")
+        authorName = c.flexString(.authorName, default: "Người dùng TikTok")
+        authorUsername = c.flexString(.authorUsername, default: "tiktok")
+        authorAvatar = c.flexString(.authorAvatar)
+        content = c.flexString(.content)
+        likesCount = c.flexInt(.likesCount)
+        timestamp = c.flexInt64(.timestamp)
+        source = c.flexString(.source, default: "tiktok")
+    }
 }
 
 struct IncomingCallSignal: Codable, Equatable {
@@ -276,6 +434,19 @@ struct IncomingCallSignal: Codable, Equatable {
         case callerUsername = "caller_username"
         case isVideo = "is_video"
         case isGamingMode = "is_gaming_mode"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        callId = c.flexString(.callId)
+        guard !callId.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .callId, in: c, debugDescription: "Missing call_id")
+        }
+        callerId = c.flexString(.callerId)
+        callerName = c.flexString(.callerName, default: "Bạn bè")
+        callerUsername = c.flexString(.callerUsername, default: "user")
+        isVideo = c.flexBool(.isVideo)
+        isGamingMode = c.flexBool(.isGamingMode)
     }
 }
 

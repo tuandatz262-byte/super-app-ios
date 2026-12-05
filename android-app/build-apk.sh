@@ -15,7 +15,7 @@ DEX_DIR="$OUT_DIR/dex"
 RES_FLAT="$OUT_DIR/res.zip"
 UNSIGNED_APK="$OUT_DIR/SuperApp-unsigned.apk"
 ALIGNED_APK="$OUT_DIR/SuperApp-aligned.apk"
-SIGNED_APK="$ROOT_DIR/build/SuperApp-VN-Android-v2.5.0.apk"
+SIGNED_APK="$ROOT_DIR/build/SuperApp-VN-Android-v2.6.0.apk"
 KEYSTORE="${SUPERAPP_KEYSTORE:-$OUT_DIR/superapp-release.jks}"
 
 echo "==> Android SDK: $ANDROID_SDK"

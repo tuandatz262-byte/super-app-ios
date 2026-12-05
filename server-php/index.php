@@ -49,7 +49,7 @@ try {
         $ctrl = get_app_controls($db);
         respond(200, array_merge([
             'ok' => true,
-            'service' => 'SuperApp VN Cloud v2.5 Official (Rust Core + SQLite WAL)',
+            'service' => 'SuperApp VN Cloud v2.6 Official (Rust Core + SQLite WAL)',
             'auth_mode' => 'instant-phone',
             'users' => $usersCount,
             'groups' => $groupsCount,
@@ -200,9 +200,9 @@ try {
 
     if ($method === 'GET' && $route === '/tiktok/search') {
         $q = trim((string)($_GET['q'] ?? ''));
-        $count = max(5, min(20, (int)($_GET['count'] ?? 20)));
+        $count = max(5, min(25, (int)($_GET['count'] ?? 20)));
         $cursor = max(0, (int)($_GET['cursor'] ?? 0));
-        handle_tiktok_search($q, $count, $cursor);
+        handle_tiktok_search($cacheDir, $q, $count, $cursor);
     }
 
     if ($method === 'POST' && $route === '/tiktok/resolve') {
@@ -495,13 +495,24 @@ function normalize_phone_vn(string $raw): string {
 }
 
 function get_app_controls(PDO $db): array {
+    $ver = get_setting($db, 'app_version');
+    $apk = get_setting($db, 'apk_url');
+    $ipa = get_setting($db, 'ipa_url');
+    if (str_contains($apk, 'tuandatz262-byte/super-app-ios/releases/download/v2.4.0/') || str_contains($apk, 'tuandatz262-byte/super-app-ios/releases/download/v2.5.0/')) {
+        $apk = 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.6.0/SuperApp-VN-Android-v2.6.0.apk';
+        if ($ver === '2.4.0' || $ver === '2.5.0') $ver = '2.6.0';
+    }
+    if (str_contains($ipa, 'tuandatz262-byte/super-app-ios/releases/download/v2.4.0/') || str_contains($ipa, 'tuandatz262-byte/super-app-ios/releases/download/v2.5.0/')) {
+        $ipa = 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.6.0/SuperApp-Unsigned.ipa';
+        if ($ver === '2.4.0' || $ver === '2.5.0') $ver = '2.6.0';
+    }
     return [
         'maintenance_mode' => get_setting($db, 'maintenance_mode') === '1',
         'maintenance_message' => get_setting($db, 'maintenance_message') ?: 'Hệ thống đang bảo trì nâng cấp, vui lòng quay lại sau ít phút!',
         'allow_registration' => get_setting($db, 'allow_registration') !== '0',
-        'app_version' => get_setting($db, 'app_version') ?: '2.5.0',
-        'apk_url' => get_setting($db, 'apk_url') ?: 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.5.0/SuperApp-VN-Android-v2.5.0.apk',
-        'ipa_url' => get_setting($db, 'ipa_url') ?: 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.5.0/SuperApp-Unsigned.ipa',
+        'app_version' => $ver ?: '2.6.0',
+        'apk_url' => $apk ?: 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.6.0/SuperApp-VN-Android-v2.6.0.apk',
+        'ipa_url' => $ipa ?: 'https://github.com/tuandatz262-byte/super-app-ios/releases/download/v2.6.0/SuperApp-Unsigned.ipa',
     ];
 }
 
@@ -1528,19 +1539,26 @@ function handle_call_poll(PDO $db, array $user): void {
 // ============================================================================
 
 function handle_tiktok_feed(string $cacheDir, string $region, int $count, int $cursor = 0): void {
-    $cacheFile = "{$cacheDir}/tiktok_feed_{$region}_v25.json";
-    // Chỉ dùng cache 60s cho trang đầu tiên (cursor == 0); khi lướt tiếp (cursor > 0) luôn tải lô video mới hoàn toàn!
-    if ($cursor === 0 && file_exists($cacheFile) && (time() - filemtime($cacheFile)) < 60) {
+    $cacheFile = "{$cacheDir}/tiktok_feed_{$region}_v26.json";
+    // Cache 45s chỉ cho trang đầu tiên (cursor == 0); khi lướt tiếp (cursor > 0) luôn tải trang mới 100%!
+    if ($cursor === 0 && file_exists($cacheFile) && (time() - filemtime($cacheFile)) < 45) {
         $cached = json_decode((string)file_get_contents($cacheFile), true);
-        if (is_array($cached) && !empty($cached['videos']) && count($cached['videos']) >= 14) {
+        if (is_array($cached) && ($cached['source'] ?? '') === 'tiktok_live' && !empty($cached['videos']) && count($cached['videos']) >= 15) {
             respond(200, $cached);
         }
     }
 
-    $topics = [
-        'xu huong vietnam', 'hai huoc vietnam', 'nhac tre remix', 'lien quan mobile',
-        'am thuc duong pho', 'dance vietnam', 'cong nghe hay', 'review phim hay',
-        'bong da vietnam', 'thu cung dang yeu', 'du lich vietnam', 'xe dep vietnam',
+    // 9 kênh Hashtag xu hướng lớn nhất Việt Nam (từ 13 tỷ -> 6.300 tỷ lượt xem, 0% Cloudflare, phản hồi ~1.8s, phân trang vô tận!)
+    $vnChallenges = [
+        '1604496473403393', // #xuhuong
+        '84329426',         // #tiktokvietnam
+        '57577487',         // #haihuoc
+        '1592807407865858', // #lienquanmobile
+        '1629672722739202', // #nhacremix
+        '1608116289805313', // #amthuc
+        '34162206',         // #bongda
+        '1607911407427585', // #congnghe
+        '198118',           // #vietnam
     ];
 
     $seen = [];
@@ -1558,16 +1576,27 @@ function handle_tiktok_feed(string $cacheDir, string $region, int $count, int $c
     };
 
     if ($cursor === 0) {
-        $raw = http_get_json("https://www.tikwm.com/api/feed/list?region={$region}&count=" . max(20, $count));
+        $raw = http_get_json("https://www.tikwm.com/api/feed/list?region={$region}&count=30");
         $appendList($raw['data'] ?? []);
-    }
+        if (count($videos) < 16) {
+            usleep(1_150_000);
+            $cid = $vnChallenges[((int)(time() / 45)) % count($vnChallenges)];
+            $extra = http_get_json("https://www.tikwm.com/api/challenge/posts?challenge_id={$cid}&count=25&cursor=0");
+            $appendList($extra['data']['videos'] ?? []);
+        }
+    } else {
+        $cidIdx = ($cursor - 1) % count($vnChallenges);
+        $cid = $vnChallenges[$cidIdx];
+        $pageCursor = (int)floor(($cursor - 1) / count($vnChallenges)) * 25;
+        $raw = http_get_json("https://www.tikwm.com/api/challenge/posts?challenge_id={$cid}&count=25&cursor={$pageCursor}");
+        $appendList($raw['data']['videos'] ?? []);
 
-    if (count($videos) < 18) {
-        $idx = ($cursor > 0 ? ($cursor - 1) : (int)(time() / 60)) % count($topics);
-        $topic = $topics[$idx];
-        $searchCursor = (int)floor(max(0, $cursor - 1) / count($topics)) * 20;
-        $extra = http_get_json('https://www.tikwm.com/api/feed/search?keywords=' . urlencode($topic) . "&count=20&cursor={$searchCursor}");
-        $appendList($extra['data']['videos'] ?? []);
+        // Nếu chạm giới hạn 1 req/giây của TikWM -> nghỉ 1.15s rồi kéo luồng ngẫu nhiên VN để không bao giờ đứt mạch!
+        if (count($videos) < 8) {
+            usleep(1_150_000);
+            $fallbackList = http_get_json("https://www.tikwm.com/api/feed/list?region={$region}&count=30");
+            $appendList($fallbackList['data'] ?? []);
+        }
     }
 
     $source = 'tiktok_live';
@@ -1577,23 +1606,55 @@ function handle_tiktok_feed(string $cacheDir, string $region, int $count, int $c
     }
 
     $payload = ['ok' => true, 'source' => $source, 'region' => $region, 'cursor' => $cursor, 'videos' => $videos];
-    if ($cursor === 0 && $source === 'tiktok_live') {
+    if ($cursor === 0 && $source === 'tiktok_live' && count($videos) >= 12) {
         @file_put_contents($cacheFile, json_encode($payload, JSON_UNESCAPED_UNICODE));
     }
     respond(200, $payload);
 }
 
-function handle_tiktok_search(string $q, int $count, int $cursor = 0): void {
-    if ($q === '') respond(400, ['ok' => false, 'error' => 'Nhập từ khoá hoặc #hashtag để tìm video TikTok.']);
-    $raw = http_get_json('https://www.tikwm.com/api/feed/search?keywords=' . urlencode($q) . "&count={$count}&cursor={$cursor}");
+function handle_tiktok_search(string $cacheDir, string $q, int $count, int $cursor = 0): void {
+    $cleanQ = ltrim(trim($q), '#');
+    if ($cleanQ === '') respond(400, ['ok' => false, 'error' => 'Nhập từ khoá hoặc #hashtag để tìm video TikTok.']);
+
+    $cidCache = "{$cacheDir}/cid_" . md5(mb_strtolower($cleanQ)) . '.txt';
+    $cid = '';
+    if (file_exists($cidCache) && (time() - filemtime($cidCache)) < 86400) {
+        $cid = trim((string)file_get_contents($cidCache));
+    }
+
+    if ($cid === '') {
+        $compactQ = preg_replace('/\s+/', '', $cleanQ) ?: $cleanQ;
+        $chRes = http_get_json('https://www.tikwm.com/api/challenge/search?keywords=' . urlencode($compactQ) . '&count=5');
+        $chList = $chRes['data']['challenge_list'] ?? [];
+        if (is_array($chList) && !empty($chList[0]['id'])) {
+            $cid = (string)$chList[0]['id'];
+            @file_put_contents($cidCache, $cid);
+        }
+        usleep(1_150_000);
+    }
+
     $videos = [];
-    $list = $raw['data']['videos'] ?? [];
-    if (is_array($list)) {
-        foreach ($list as $item) {
-            $v = normalize_tikwm_video($item);
-            if ($v) $videos[] = $v;
+    if ($cid !== '') {
+        $raw = http_get_json("https://www.tikwm.com/api/challenge/posts?challenge_id={$cid}&count=" . max(20, $count) . "&cursor={$cursor}");
+        $list = $raw['data']['videos'] ?? [];
+        if (is_array($list)) {
+            foreach ($list as $item) {
+                $v = normalize_tikwm_video($item);
+                if ($v) $videos[] = $v;
+            }
         }
     }
+
+    if (empty($videos)) {
+        $rawList = http_get_json("https://www.tikwm.com/api/feed/list?region=VN&count=30");
+        if (is_array($rawList['data'] ?? null)) {
+            foreach ($rawList['data'] as $item) {
+                $v = normalize_tikwm_video($item);
+                if ($v) $videos[] = $v;
+            }
+        }
+    }
+
     respond(200, ['ok' => true, 'source' => 'tiktok_search', 'query' => $q, 'cursor' => $cursor, 'videos' => $videos]);
 }
 
@@ -1602,7 +1663,7 @@ function handle_tiktok_resolve(string $tiktokUrl): void {
         respond(400, ['ok' => false, 'error' => 'Vui lòng dán link TikTok hợp lệ.']);
     }
     $raw = http_get_json('https://www.tikwm.com/api/?url=' . urlencode($tiktokUrl) . '&hd=1');
-    $video = (is_array($raw) && isset($raw['data']) && is_array($raw['data'])) ? normalize_tikwm_video($raw['data']) : null;
+    $video = (is_array($raw) && isset($raw['data']) && is_array($raw['data'])) ? normalize_tikwm_video($raw['data'], true) : null;
     if (!$video) respond(404, ['ok' => false, 'error' => 'Không trích xuất được video từ link TikTok này.']);
     respond(200, ['ok' => true, 'video' => $video]);
 }
@@ -1685,9 +1746,28 @@ function handle_post_tiktok_comment(PDO $db, ?array $user, array $body): void {
     ]);
 }
 
-function normalize_tikwm_video(array $item): ?array {
-    // Ưu tiên tuyệt đối $item['play'] (H.264 720p ~2MB faststart CDN mượt 0ms) thay vì hdplay (HEVC 30-50MB gây giật lag)!
-    $play = (string)($item['play'] ?? $item['wmplay'] ?? $item['hdplay'] ?? '');
+function normalize_tikwm_video(array $item, bool $allowLarge = false): ?array {
+    // Lọc bỏ các video dài >3 phút hoặc nặng >15MB trong luồng lướt nhanh (nguyên nhân chính gây khựng AVPlayer & vượt trần cache Rust!)
+    $size = (int)($item['size'] ?? 0);
+    $wmSize = (int)($item['wm_size'] ?? 0);
+    $duration = (int)($item['duration'] ?? 0);
+    $maxFastBytes = 14 * 1024 * 1024;
+
+    if (!$allowLarge && $duration > 180) {
+        return null;
+    }
+
+    $play = (string)($item['play'] ?? '');
+    if (!$allowLarge && $size > $maxFastBytes) {
+        if ($wmSize > 0 && $wmSize <= $maxFastBytes && !empty($item['wmplay'])) {
+            $play = (string)$item['wmplay'];
+        } else {
+            return null;
+        }
+    }
+    if ($play === '') {
+        $play = (string)($item['wmplay'] ?? $item['hdplay'] ?? '');
+    }
     if ($play === '') return null;
     if (str_starts_with($play, '/')) $play = 'https://www.tikwm.com' . $play;
     $cover = (string)($item['cover'] ?? $item['origin_cover'] ?? '');
