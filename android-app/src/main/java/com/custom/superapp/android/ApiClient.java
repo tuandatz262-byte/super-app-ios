@@ -101,7 +101,7 @@ public final class ApiClient {
             g.email = "";
             g.username = "android_guest";
             g.displayName = "Khách Local-First";
-            g.bio = "Chế độ Local-First SQLite WAL · Rust Core v2.7 Official";
+            g.bio = "Chế độ Local-First SQLite WAL · Rust Core v2.8 Official";
             g.statusText = "Đang trải nghiệm";
             g.groupsCount = 3;
             this.currentUser = g;
@@ -683,10 +683,26 @@ public final class ApiClient {
             boolean isScreenSharing,
             boolean isGaming
     ) {
+        return syncCallSync(callId, lastAudioSeq, lastFrameSeq, audioB64, frameB64, frameKind, isVideo, isScreenSharing, isGaming, "all");
+    }
+
+    public Models.CallSyncResult syncCallSync(
+            String callId,
+            int lastAudioSeq,
+            int lastFrameSeq,
+            String audioB64,
+            String frameB64,
+            String frameKind,
+            boolean isVideo,
+            boolean isScreenSharing,
+            boolean isGaming,
+            String syncMode
+    ) {
         if (authToken == null || authToken.isEmpty() || callId == null || callId.isEmpty()) return null;
         try {
             JSONObject b = new JSONObject();
             b.put("call_id", callId);
+            b.put("sync_mode", syncMode == null ? "all" : syncMode);
             b.put("last_audio_seq", lastAudioSeq);
             b.put("last_frame_seq", lastFrameSeq);
             b.put("frame_kind", frameKind == null ? "none" : frameKind);
@@ -699,7 +715,7 @@ public final class ApiClient {
             if (frameB64 != null && !frameB64.isEmpty()) {
                 b.put("frame_jpeg_b64", frameB64);
             }
-            JSONObject j = requestSync("POST", "/calls/sync", null, b, true, 8000);
+            JSONObject j = requestSync("POST", "/calls/sync", null, b, true, 5000);
             return Models.CallSyncResult.fromJson(j);
         } catch (Exception ignored) {
             return null;

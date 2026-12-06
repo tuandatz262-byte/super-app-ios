@@ -49,7 +49,7 @@ try {
         $ctrl = get_app_controls($db);
         respond(200, array_merge([
             'ok' => true,
-            'service' => 'SuperApp VN Cloud v2.7 Official (Rust Core + SQLite WAL)',
+            'service' => 'SuperApp VN Cloud v2.8 Official (Wideband Voice + Background Call + SQLite WAL)',
             'auth_mode' => 'instant-phone',
             'users' => $usersCount,
             'groups' => $groupsCount,
@@ -520,22 +520,26 @@ function get_app_controls(PDO $db): array {
     $ver = get_setting($db, 'app_version');
     $apk = get_setting($db, 'apk_url');
     $ipa = get_setting($db, 'ipa_url');
-    $defaultApk = 'https://nexusaivn.site/downloads/SuperApp-VN-Android-v2.7.0.apk';
-    $defaultIpa = 'https://nexusaivn.site/downloads/SuperApp-VN-v2.7.0.ipa';
+    $defaultApk = 'https://nexusaivn.site/downloads/SuperApp-VN-Android-v2.8.0.apk';
+    $defaultIpa = 'https://nexusaivn.site/downloads/SuperApp-VN-v2.8.0.ipa';
 
-    if (str_contains($apk, 'github.com/tuandatz262-byte/super-app-ios/releases/download/') || str_contains($apk, 'nexusaivn.site/downloads/SuperApp-VN-Android-v2.6.0.apk')) {
+    if (str_contains($apk, 'github.com/tuandatz262-byte/super-app-ios/releases/download/')
+        || str_contains($apk, 'nexusaivn.site/downloads/SuperApp-VN-Android-v2.6.0.apk')
+        || str_contains($apk, 'nexusaivn.site/downloads/SuperApp-VN-Android-v2.7.0.apk')) {
         $apk = $defaultApk;
-        if (in_array($ver, ['2.4.0', '2.5.0', '2.6.0'], true)) $ver = '2.7.0';
+        if (in_array($ver, ['2.4.0', '2.5.0', '2.6.0', '2.7.0'], true)) $ver = '2.8.0';
     }
-    if (str_contains($ipa, 'github.com/tuandatz262-byte/super-app-ios/releases/download/') || str_contains($ipa, 'nexusaivn.site/downloads/SuperApp-VN-v2.6.0.ipa')) {
+    if (str_contains($ipa, 'github.com/tuandatz262-byte/super-app-ios/releases/download/')
+        || str_contains($ipa, 'nexusaivn.site/downloads/SuperApp-VN-v2.6.0.ipa')
+        || str_contains($ipa, 'nexusaivn.site/downloads/SuperApp-VN-v2.7.0.ipa')) {
         $ipa = $defaultIpa;
-        if (in_array($ver, ['2.4.0', '2.5.0', '2.6.0'], true)) $ver = '2.7.0';
+        if (in_array($ver, ['2.4.0', '2.5.0', '2.6.0', '2.7.0'], true)) $ver = '2.8.0';
     }
     return [
         'maintenance_mode' => get_setting($db, 'maintenance_mode') === '1',
         'maintenance_message' => get_setting($db, 'maintenance_message') ?: 'Hệ thống đang bảo trì nâng cấp, vui lòng quay lại sau ít phút!',
         'allow_registration' => get_setting($db, 'allow_registration') !== '0',
-        'app_version' => $ver ?: '2.7.0',
+        'app_version' => $ver ?: '2.8.0',
         'apk_url' => $apk ?: $defaultApk,
         'ipa_url' => $ipa ?: $defaultIpa,
     ];
@@ -1686,7 +1690,14 @@ function handle_call_sync(PDO $db, string $cacheDir, array $user, array $body): 
         ]);
     }
 
-    // Cuộc gọi ĐÃ ĐƯỢC CHẤP NHẬN (thời gian thật) -> trao đổi âm thanh G.711 u-law + khung hình Camera / Share Màn Hình!
+    // Cuộc gọi ĐÃ ĐƯỢC CHẤP NHẬN (thời gian thật v2.8) -> hỗ trợ tách luồng audio / video độc lập có khoá flock chống đè!
+    $syncMode = trim((string)($body['sync_mode'] ?? 'all'));
+    if (!in_array($syncMode, ['all', 'audio', 'video'], true)) {
+        $syncMode = 'all';
+    }
+    $wantAudio = ($syncMode === 'all' || $syncMode === 'audio');
+    $wantVideo = ($syncMode === 'all' || $syncMode === 'video');
+
     $callerId = (string)$row['caller_id'];
     $calleeId = (string)($row['answered_by'] ?: $row['callee_id']);
     $peerId = ($me === $callerId) ? $calleeId : $callerId;
@@ -1700,63 +1711,76 @@ function handle_call_sync(PDO $db, string $cacheDir, array $user, array $body): 
     $myTag = preg_replace('/[^a-zA-Z0-9_-]/', '', $me);
     $peerTag = preg_replace('/[^a-zA-Z0-9_-]/', '', $peerId);
 
-    // 1. Lưu trạng thái thiết bị của người gửi (video / screen share / gaming)
+    // 1. Cập nhật nguyên tử trạng thái + gói âm thanh / hình ảnh của người gửi dưới khoá flock
     $myStateFile = "{$dir}/state_{$myTag}.json";
+    $myLockFile = "{$dir}/lock_{$myTag}.lck";
+    $lockFp = @fopen($myLockFile, 'c+');
+    if ($lockFp) {
+        @flock($lockFp, LOCK_EX);
+    }
+
     $prevState = file_exists($myStateFile) ? (json_decode((string)@file_get_contents($myStateFile), true) ?: []) : [];
     $isVideo = array_key_exists('is_video', $body) ? !empty($body['is_video']) : !empty($prevState['is_video']);
     $isScreen = array_key_exists('is_screen_sharing', $body) ? !empty($body['is_screen_sharing']) : !empty($prevState['is_screen_sharing']);
     $isGaming = array_key_exists('is_gaming_mode', $body) ? !empty($body['is_gaming_mode']) : !empty($prevState['is_gaming_mode']);
-    $frameKind = trim((string)($body['frame_kind'] ?? ($isScreen ? 'screen' : ($isVideo ? 'camera' : 'none'))));
+    $frameKind = array_key_exists('frame_kind', $body)
+        ? trim((string)$body['frame_kind'])
+        : (string)($prevState['frame_kind'] ?? ($isScreen ? 'screen' : ($isVideo ? 'camera' : 'none')));
     if (!in_array($frameKind, ['none', 'camera', 'screen'], true)) {
         $frameKind = 'none';
     }
     $audioSeq = (int)($prevState['audio_seq'] ?? 0);
     $frameSeq = (int)($prevState['frame_seq'] ?? 0);
 
-    // 2. Lưu gói âm thanh thoại G.711 u-law nếu có (tối đa 24 KB/gói, giữ 12 gói gần nhất)
-    $audioB64 = (string)($body['audio_ulaw_b64'] ?? '');
-    if ($audioB64 !== '') {
-        $rawAudio = base64_decode($audioB64, true);
-        if (is_string($rawAudio) && strlen($rawAudio) > 0 && strlen($rawAudio) <= 24576) {
-            $audioSeq++;
-            @file_put_contents("{$dir}/a_{$myTag}_{$audioSeq}.bin", $rawAudio);
-            if ($audioSeq > 12) {
-                @unlink("{$dir}/a_{$myTag}_" . ($audioSeq - 12) . '.bin');
+    // 2. Lưu gói âm thanh thoại G.711 μ-law 16kHz (tối đa 40 KB/gói, giữ 24 gói gần nhất chống đứt quãng)
+    if ($wantAudio) {
+        $audioB64 = (string)($body['audio_ulaw_b64'] ?? '');
+        if ($audioB64 !== '') {
+            $rawAudio = base64_decode($audioB64, true);
+            if (is_string($rawAudio) && strlen($rawAudio) > 0 && strlen($rawAudio) <= 40960) {
+                $audioSeq++;
+                @file_put_contents("{$dir}/a_{$myTag}_{$audioSeq}.bin", $rawAudio);
+                if ($audioSeq > 24) {
+                    @unlink("{$dir}/a_{$myTag}_" . ($audioSeq - 24) . '.bin');
+                }
             }
         }
     }
 
-    // 3. Lưu khung hình Camera hoặc Share Màn Hình JPEG nếu có (tối đa 180 KB/khung)
-    $frameB64 = (string)($body['frame_jpeg_b64'] ?? '');
-    $myFrameMetaFile = "{$dir}/v_{$myTag}.json";
-    $myFrameBinFile = "{$dir}/v_{$myTag}.jpg";
-    if ($frameB64 !== '' && $frameKind !== 'none') {
-        $rawFrame = base64_decode($frameB64, true);
-        if (is_string($rawFrame) && strlen($rawFrame) > 0 && strlen($rawFrame) <= 184320) {
+    // 3. Lưu khung hình Camera hoặc Share Màn Hình JPEG (chạy ở luồng video riêng, không làm nghẽn tiếng!)
+    if ($wantVideo) {
+        $frameB64 = (string)($body['frame_jpeg_b64'] ?? '');
+        $myFrameMetaFile = "{$dir}/v_{$myTag}.json";
+        $myFrameBinFile = "{$dir}/v_{$myTag}.jpg";
+        if ($frameB64 !== '' && $frameKind !== 'none') {
+            $rawFrame = base64_decode($frameB64, true);
+            if (is_string($rawFrame) && strlen($rawFrame) > 0 && strlen($rawFrame) <= 184320) {
+                $frameSeq++;
+                $tmpBin = "{$myFrameBinFile}." . bin2hex(random_bytes(3));
+                if (@file_put_contents($tmpBin, $rawFrame) !== false) {
+                    @rename($tmpBin, $myFrameBinFile);
+                    @file_put_contents($myFrameMetaFile, json_encode([
+                        'seq' => $frameSeq,
+                        'kind' => $frameKind,
+                        'ts' => $now,
+                    ]));
+                } else {
+                    @unlink($tmpBin);
+                }
+            }
+        } elseif ($frameKind === 'none' && !empty($prevState['frame_kind']) && $prevState['frame_kind'] !== 'none') {
             $frameSeq++;
-            $tmpBin = "{$myFrameBinFile}." . bin2hex(random_bytes(3));
-            if (@file_put_contents($tmpBin, $rawFrame) !== false) {
-                @rename($tmpBin, $myFrameBinFile);
-                @file_put_contents($myFrameMetaFile, json_encode([
-                    'seq' => $frameSeq,
-                    'kind' => $frameKind,
-                    'ts' => $now,
-                ]));
-            } else {
-                @unlink($tmpBin);
-            }
+            @unlink($myFrameBinFile);
+            @file_put_contents($myFrameMetaFile, json_encode([
+                'seq' => $frameSeq,
+                'kind' => 'none',
+                'ts' => $now,
+            ]));
         }
-    } elseif ($frameKind === 'none' && !empty($prevState['frame_kind']) && $prevState['frame_kind'] !== 'none') {
-        $frameSeq++;
-        @unlink($myFrameBinFile);
-        @file_put_contents($myFrameMetaFile, json_encode([
-            'seq' => $frameSeq,
-            'kind' => 'none',
-            'ts' => $now,
-        ]));
     }
 
-    @file_put_contents($myStateFile, json_encode([
+    $tmpState = "{$myStateFile}." . bin2hex(random_bytes(3));
+    if (@file_put_contents($tmpState, json_encode([
         'is_video' => $isVideo,
         'is_screen_sharing' => $isScreen,
         'is_gaming_mode' => $isGaming,
@@ -1764,7 +1788,16 @@ function handle_call_sync(PDO $db, string $cacheDir, array $user, array $body): 
         'audio_seq' => $audioSeq,
         'frame_seq' => $frameSeq,
         'ts' => $now,
-    ]));
+    ])) !== false) {
+        @rename($tmpState, $myStateFile);
+    } else {
+        @unlink($tmpState);
+    }
+
+    if ($lockFp) {
+        @flock($lockFp, LOCK_UN);
+        @fclose($lockFp);
+    }
 
     // 4. Đọc trạng thái, âm thanh & khung hình mới nhất từ đầu dây bên kia (Peer)
     $lastAudioSeq = max(0, (int)($body['last_audio_seq'] ?? 0));
@@ -1774,45 +1807,49 @@ function handle_call_sync(PDO $db, string $cacheDir, array $user, array $body): 
         ? (json_decode((string)@file_get_contents($peerStateFile), true) ?: [])
         : [];
 
-    $peerAudioSeq = (int)($peerState['audio_seq'] ?? 0);
     $audioChunks = [];
-    if ($peerTag !== '' && $peerAudioSeq > $lastAudioSeq) {
-        // Bỏ qua các gói quá cũ (>6 gói) để âm thanh luôn bám sát thời gian thực, không bị trễ dồn!
-        $startSeq = max($lastAudioSeq + 1, $peerAudioSeq - 5);
-        for ($s = $startSeq; $s <= $peerAudioSeq; $s++) {
-            $chunkPath = "{$dir}/a_{$peerTag}_{$s}.bin";
-            if (file_exists($chunkPath)) {
-                $bytes = @file_get_contents($chunkPath);
-                if (is_string($bytes) && $bytes !== '') {
-                    $audioChunks[] = [
-                        'seq' => $s,
-                        'data_b64' => base64_encode($bytes),
-                    ];
+    if ($wantAudio && $peerTag !== '') {
+        $peerAudioSeq = (int)($peerState['audio_seq'] ?? 0);
+        if ($peerAudioSeq > $lastAudioSeq) {
+            // Lấy tối đa 8 gói mới nhất để âm thanh mượt liên tục, không bị trễ dồn
+            $startSeq = max($lastAudioSeq + 1, $peerAudioSeq - 7);
+            for ($s = $startSeq; $s <= $peerAudioSeq; $s++) {
+                $chunkPath = "{$dir}/a_{$peerTag}_{$s}.bin";
+                if (file_exists($chunkPath)) {
+                    $bytes = @file_get_contents($chunkPath);
+                    if (is_string($bytes) && $bytes !== '') {
+                        $audioChunks[] = [
+                            'seq' => $s,
+                            'data_b64' => base64_encode($bytes),
+                        ];
+                    }
                 }
             }
         }
     }
 
     $frameOut = null;
-    $peerFrameMetaFile = "{$dir}/v_{$peerTag}.json";
-    $peerFrameBinFile = "{$dir}/v_{$peerTag}.jpg";
-    if ($peerTag !== '' && file_exists($peerFrameMetaFile)) {
-        $fmeta = json_decode((string)@file_get_contents($peerFrameMetaFile), true);
-        if (is_array($fmeta)) {
-            $fseq = (int)($fmeta['seq'] ?? 0);
-            $fkind = (string)($fmeta['kind'] ?? 'none');
-            $fts = (int)($fmeta['ts'] ?? 0);
-            if ($fseq > $lastFrameSeq) {
-                if ($fkind === 'none' || ($now - $fts) > 12) {
-                    $frameOut = ['seq' => $fseq, 'kind' => 'none', 'data_b64' => ''];
-                } elseif (file_exists($peerFrameBinFile)) {
-                    $fbytes = @file_get_contents($peerFrameBinFile);
-                    if (is_string($fbytes) && $fbytes !== '') {
-                        $frameOut = [
-                            'seq' => $fseq,
-                            'kind' => $fkind,
-                            'data_b64' => base64_encode($fbytes),
-                        ];
+    if ($wantVideo && $peerTag !== '') {
+        $peerFrameMetaFile = "{$dir}/v_{$peerTag}.json";
+        $peerFrameBinFile = "{$dir}/v_{$peerTag}.jpg";
+        if (file_exists($peerFrameMetaFile)) {
+            $fmeta = json_decode((string)@file_get_contents($peerFrameMetaFile), true);
+            if (is_array($fmeta)) {
+                $fseq = (int)($fmeta['seq'] ?? 0);
+                $fkind = (string)($fmeta['kind'] ?? 'none');
+                $fts = (int)($fmeta['ts'] ?? 0);
+                if ($fseq > $lastFrameSeq) {
+                    if ($fkind === 'none' || ($now - $fts) > 12) {
+                        $frameOut = ['seq' => $fseq, 'kind' => 'none', 'data_b64' => ''];
+                    } elseif (file_exists($peerFrameBinFile)) {
+                        $fbytes = @file_get_contents($peerFrameBinFile);
+                        if (is_string($fbytes) && $fbytes !== '') {
+                            $frameOut = [
+                                'seq' => $fseq,
+                                'kind' => $fkind,
+                                'data_b64' => base64_encode($fbytes),
+                            ];
+                        }
                     }
                 }
             }

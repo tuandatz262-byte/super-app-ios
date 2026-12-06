@@ -50,7 +50,7 @@ public final class RustCoreBridge {
                 return nativeGetEngineVersion();
             } catch (Throwable ignored) {}
         }
-        return "Rust Core v2.7.0 Official (Real-Time Call + ScreenShare + WAL)";
+        return "Rust Core v2.8.0 Official (Wideband 16kHz + Background Call + WAL)";
     }
 
     /**

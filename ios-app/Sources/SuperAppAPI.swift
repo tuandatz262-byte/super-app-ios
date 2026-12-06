@@ -56,6 +56,7 @@ final class AppSessionStore: ObservableObject {
             self.currentUser = decoded
         }
         startBackgroundPoller()
+        BackgroundCallKeepAliveEngine.shared.syncWithAuthState(signedIn: !self.authToken.isEmpty)
     }
 
     private func persistCurrentUser(_ user: UserProfile?) {
@@ -78,7 +79,7 @@ final class AppSessionStore: ObservableObject {
                 displayName: "Khách Local-First",
                 avatarUrl: "",
                 coverUrl: "",
-                bio: "Chế độ Local-First SQLite WAL · Rust Core v2.7 Official",
+                bio: "Chế độ Local-First SQLite WAL · Rust Core v2.8 Official",
                 statusText: "Đang trải nghiệm",
                 friendsCount: 0,
                 groupsCount: 3,
@@ -93,6 +94,7 @@ final class AppSessionStore: ObservableObject {
     func logout() {
         authToken = ""
         isGuestLocalMode = false
+        BackgroundCallKeepAliveEngine.shared.syncWithAuthState(signedIn: false)
         persistCurrentUser(nil)
         remoteChats = []
         remoteMessages = [:]
@@ -282,6 +284,7 @@ final class AppSessionStore: ObservableObject {
         isGuestLocalMode = false
         authToken = token
         persistCurrentUser(user)
+        BackgroundCallKeepAliveEngine.shared.syncWithAuthState(signedIn: true)
         await syncAllAfterLogin()
     }
 
@@ -570,11 +573,13 @@ final class AppSessionStore: ObservableObject {
         frameKind: String,
         isVideo: Bool,
         isScreenSharing: Bool,
-        isGaming: Bool
+        isGaming: Bool,
+        syncMode: String = "all"
     ) async -> CallSyncResponse? {
         guard !authToken.isEmpty, !callId.isEmpty else { return nil }
         var body: [String: Any] = [
             "call_id": callId,
+            "sync_mode": syncMode,
             "last_audio_seq": lastAudioSeq,
             "last_frame_seq": lastFrameSeq,
             "frame_kind": frameKind,
@@ -592,7 +597,7 @@ final class AppSessionStore: ObservableObject {
             method: "POST",
             route: "/calls/sync",
             body: body,
-            timeout: 8
+            timeout: 5
         ) else { return nil }
 
         guard JSONSerialization.isValidJSONObject(json),

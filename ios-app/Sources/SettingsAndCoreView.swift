@@ -6,6 +6,7 @@ struct SettingsAndCoreView: View {
     @ObservedObject private var bridge = CoreBridge.shared
     @ObservedObject private var session = AppSessionStore.shared
     @ObservedObject private var perms = PermissionsManager.shared
+    @ObservedObject private var bgKeepAlive = BackgroundCallKeepAliveEngine.shared
 
     @State private var cacheNotice: String = ""
     @State private var profileNotice: String = ""
@@ -14,7 +15,7 @@ struct SettingsAndCoreView: View {
     @State private var showCoverPicker = false
     @State private var isUploadingImage = false
     @State private var telemetry = EngineTelemetry(
-        engineVersion: "Rust Core v2.7.0 Official",
+        engineVersion: "Rust Core v2.8.0 Official",
         dbSizeKb: 0,
         totalLocalMessages: 0,
         cacheFileCount: 0,
@@ -40,12 +41,39 @@ struct SettingsAndCoreView: View {
                             .padding(.horizontal, 16)
                     }
 
-                    // 2. Cuộc gọi Thời Gian Thực & Chia Sẻ Màn Hình (v2.7)
+                    // 2. Cuộc gọi Thời Gian Thực 16kHz & Nhận cuộc gọi chạy nền (v2.8)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("CUỘC GỌI THỜI GIAN THẬT & CHIA SẺ MÀN HÌNH")
+                        Text("CUỘC GỌI 16KHZ RÕ TO & CHẠY NỀN 24/7")
                             .font(.caption.bold())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 4)
+
+                        // Bật/Tắt nhận cuộc gọi khi đã thoát ra màn hình chính / khoá màn hình
+                        HStack(spacing: 12) {
+                            Image(systemName: "bell.badge.waveform.fill")
+                                .font(.title3)
+                                .foregroundColor(.orange)
+                                .frame(width: 38, height: 38)
+                                .background(Color.orange.opacity(0.16))
+                                .cornerRadius(10)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Nhận cuộc gọi khi thoát app / khoá máy")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(.primary)
+                                Text(bgKeepAlive.isEnabled
+                                     ? "Đang bật chạy nền · Không cần mở app vẫn đổ chuông & hiện thông báo"
+                                     : "Đang tắt · Chỉ nhận thông báo khi mở SuperApp")
+                                    .font(.caption2)
+                                    .foregroundColor(bgKeepAlive.isEnabled ? .green : .secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $bgKeepAlive.isEnabled)
+                                .labelsHidden()
+                                .tint(.green)
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemBackground))
+                        .cornerRadius(14)
 
                         Button {
                             profileNotice = "Đang hiện màn hình Cuộc Gọi Đến + Thông báo Banner iOS + Chuông rung..."
@@ -76,17 +104,17 @@ struct SettingsAndCoreView: View {
                         .buttonStyle(.plain)
 
                         HStack(spacing: 12) {
-                            Image(systemName: "rectangle.inset.filled.and.person.filled")
+                            Image(systemName: "waveform.and.mic")
                                 .font(.title3)
                                 .foregroundColor(.cyan)
                                 .frame(width: 38, height: 38)
                                 .background(Color.cyan.opacity(0.16))
                                 .cornerRadius(10)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Gọi thật iPhone ↔ Android & Share Màn Hình")
+                                Text("Thoại Wideband 16kHz + AGC chống nhỏ tiếng")
                                     .font(.subheadline.bold())
                                     .foregroundColor(.primary)
-                                Text("Chỉ kết nối khi người nhận bấm Chấp nhận · Hỗ trợ thoại G.711 2 chiều & ReplayKit")
+                                Text("Tách riêng luồng tiếng 135ms và hình ảnh · Hết chập chờn & hỗ trợ Share MH")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                             }
@@ -126,9 +154,9 @@ struct SettingsAndCoreView: View {
                     }
                     .padding(.horizontal, 14)
 
-                    // 4. Lõi Rust Core v2.7.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
+                    // 4. Lõi Rust Core v2.8.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("LÕI RUST CORE v2.7 OFFICIAL · HIỆU NĂNG & BẢO MẬT")
+                        Text("LÕI RUST CORE v2.8 OFFICIAL · HIỆU NĂNG & BẢO MẬT")
                             .font(.caption.bold())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 4)

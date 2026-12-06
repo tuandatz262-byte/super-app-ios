@@ -583,7 +583,7 @@ private struct CallDashboardSheet: View {
                         )
                         CallTelemetryTile(
                             title: "Âm thanh",
-                            value: bridge.isCallConnected ? "G.711 · 2 CHIỀU" : "Chuông chờ",
+                            value: bridge.isCallConnected ? "HD 16kHz · AGC" : "Chuông chờ",
                             accent: .green
                         )
                         CallTelemetryTile(

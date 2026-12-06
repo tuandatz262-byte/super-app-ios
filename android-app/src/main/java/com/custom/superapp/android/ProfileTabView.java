@@ -18,6 +18,7 @@ public final class ProfileTabView extends ScrollView {
     public interface ProfileActions {
         void pickImage(ChatTabView.ImageCallback cb);
         void requestPermissions();
+        void requestBatteryWhitelist();
         void simulateIncomingCall();
         void onLogout();
     }
@@ -106,13 +107,13 @@ public final class ProfileTabView extends ScrollView {
         profileCard.addView(infoPad);
         root.addView(profileCard, UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 14)));
 
-        // Rust Core v2.3.0 & System Diagnostics Card (không hiển thị bất kỳ URL máy chủ nào!)
+        // Rust Core v2.8.0 & System Diagnostics Card
         LinearLayout sysCard = new LinearLayout(ctx);
         sysCard.setOrientation(LinearLayout.VERTICAL);
         sysCard.setBackground(UiKit.rounded(UiKit.SURFACE, 18, ctx));
         sysCard.setPadding(UiKit.dp(ctx, 16), UiKit.dp(ctx, 14), UiKit.dp(ctx, 16), UiKit.dp(ctx, 16));
 
-        sysCard.addView(UiKit.label(ctx, "⚡ Lõi Rust Core v2.3.0 · Hiệu năng & Bảo mật", 15, UiKit.TEXT_PRIMARY, true),
+        sysCard.addView(UiKit.label(ctx, "⚡ Lõi Rust Core v2.8.0 · Thoại 16kHz & Nhận cuộc gọi 24/7", 15, UiKit.TEXT_PRIMARY, true),
                 UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
 
         engineTv = UiKit.label(ctx, "Động cơ: " + RustCoreBridge.getEngineVersion(), 12, UiKit.ORANGE, true);
@@ -124,6 +125,12 @@ public final class ProfileTabView extends ScrollView {
         cacheInfoTv = UiKit.label(ctx, "Bộ nhớ đệm Video LRU: 0.0 MB / 50 MB (0 tệp)", 12, UiKit.TEXT_SECONDARY, false);
         sysCard.addView(cacheInfoTv, UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 12)));
 
+        sysCard.addView(UiKit.secondaryButton(ctx, "🔋 Bật nhận cuộc gọi 24/7 khi tắt app (Bỏ giới hạn pin)", UiKit.CARD, UiKit.ORANGE, v -> actions.requestBatteryWhitelist()),
+                UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
+
+        sysCard.addView(UiKit.secondaryButton(ctx, "🔔 Kiểm thử cuộc gọi đến (Chuông + Rung)", UiKit.CARD, UiKit.GREEN, v -> actions.simulateIncomingCall()),
+                UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
+
         sysCard.addView(UiKit.secondaryButton(ctx, "🔒 Kiểm thử két mã hoá Rust E2E (FNV-1a)", UiKit.CARD, UiKit.GREEN, v -> {
             String sample = "SuperApp-VN-E2E-OK";
             String sealed = RustCoreBridge.encryptLocalNote(sample, "android_key");
@@ -132,9 +139,6 @@ public final class ProfileTabView extends ScrollView {
                     ? "✓ Két mã hoá Rust E2E chuẩn (" + sealed.substring(0, Math.min(14, sealed.length())) + "...)"
                     : "Lỗi kiểm thử mã hoá");
         }), UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
-
-        sysCard.addView(UiKit.secondaryButton(ctx, "🔔 Kiểm thử cuộc gọi đến (Chuông + Rung)", UiKit.CARD, UiKit.GREEN, v -> actions.simulateIncomingCall()),
-                UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
 
         sysCard.addView(UiKit.secondaryButton(ctx, "🧹 Dọn sạch bộ nhớ đệm Video 50MB", UiKit.CARD, UiKit.ORANGE, v -> {
             long freed = localStore.enforceDiskLimitMb(0);

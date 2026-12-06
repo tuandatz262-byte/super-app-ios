@@ -11,12 +11,17 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -24,8 +29,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Màn hình chính SuperApp VN Android v2.7.0 Official — đồng bộ thời gian thực tài khoản, nhắn tin,
- * bảng tin, gọi điện 2 chiều, chia sẻ màn hình và TikTok VN với bản SuperApp iPhone.
+ * Màn hình chính SuperApp VN Android v2.8.0 Official — Thoại Wideband 16kHz rõ to,
+ * Dịch vụ nhận cuộc gọi 24/7 khi đóng app / khoá màn hình, Chia sẻ toàn màn hình & TikTok VN.
  */
 public final class MainActivity extends Activity {
     private static final int REQ_PICK_IMAGE = 1001;
@@ -80,6 +85,18 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // Cho phép bật sáng & hiển thị đè lên màn hình khoá khi có cuộc gọi đến (giống Messenger / Zalo)!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        } else {
+            //noinspection deprecation
+            getWindow().addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                            | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            );
+        }
 
         // Edge-to-edge trong suốt thanh trạng thái cho cả Android 10..15
         getWindow().setStatusBarColor(Color.TRANSPARENT);
@@ -138,6 +155,38 @@ public final class MainActivity extends Activity {
         syncAuthGate();
         requestEssentialPermissions();
         mainHandler.postDelayed(callPoller, 1800);
+        handleIncomingCallIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingCallIntent(intent);
+    }
+
+    private void handleIncomingCallIntent(Intent intent) {
+        if (intent == null || callOverlay == null) return;
+        String jsonStr = intent.getStringExtra(CallListenerService.EXTRA_INCOMING_JSON);
+        String action = intent.getStringExtra(CallListenerService.EXTRA_CALL_ACTION);
+        if (jsonStr == null || jsonStr.isEmpty()) return;
+
+        // Xoá extra để không kích hoạt lại khi xoay màn hình
+        intent.removeExtra(CallListenerService.EXTRA_INCOMING_JSON);
+        intent.removeExtra(CallListenerService.EXTRA_CALL_ACTION);
+        CallListenerService.clearIncomingAlert(this);
+
+        try {
+            Models.IncomingCallSignal sig = Models.IncomingCallSignal.fromJson(new JSONObject(jsonStr));
+            if (sig != null) {
+                handledIncomingCalls.add(sig.callId);
+                if ("accept".equals(action)) {
+                    callOverlay.acceptIncomingCallDirectly(sig);
+                } else {
+                    callOverlay.showIncomingCallPrompt(sig);
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void buildAuthView() {
@@ -195,9 +244,11 @@ public final class MainActivity extends Activity {
         profileTab = new ProfileTabView(this, api, localStore, new ProfileTabView.ProfileActions() {
             @Override public void pickImage(ChatTabView.ImageCallback cb) { launchImagePicker(cb); }
             @Override public void requestPermissions() { requestEssentialPermissions(); }
+            @Override public void requestBatteryWhitelist() { requestIgnoreBatteryOptimizations(); }
             @Override public void simulateIncomingCall() { callOverlay.simulateIncomingCall(); }
             @Override public void onLogout() {
                 if (tiktokTab != null) tiktokTab.setTabActive(false);
+                CallListenerService.stop(MainActivity.this);
                 api.logout();
                 syncAuthGate();
             }
@@ -241,7 +292,6 @@ public final class MainActivity extends Activity {
         if (feedTab != null) feedTab.setPadding(0, insetTop, 0, 0);
         if (friendsTab != null) friendsTab.setPadding(0, insetTop, 0, 0);
         if (profileTab != null) profileTab.setPadding(0, insetTop, 0, 0);
-        // Tab TikTok giữ nền video tràn kín đỉnh màn hình, chỉ đẩy thanh pill topBar xuống dưới tai thỏ/camera!
         if (tiktokTab != null) tiktokTab.applyTopInset(insetTop);
         if (bottomNav != null) {
             bottomNav.setPadding(0, UiKit.dp(this, 6), 0, insetBottom + UiKit.dp(this, 8));
@@ -255,6 +305,9 @@ public final class MainActivity extends Activity {
         if (signedIn) {
             selectTab(selectedTab);
             refreshAllTabs();
+            if (api.authToken != null && !api.authToken.isEmpty()) {
+                CallListenerService.start(this);
+            }
         }
     }
 
@@ -280,7 +333,6 @@ public final class MainActivity extends Activity {
             navItems[i].setTextColor(i == index ? UiKit.ORANGE : UiKit.TEXT_MUTED);
         }
 
-        // Bật/tắt MediaPlayer chuẩn xác theo tab -> không bao giờ chạy ngầm tốn RAM!
         tiktokTab.setTabActive(index == 2 && (callOverlay == null || !callOverlay.isInCall()));
 
         if (index == 0) chatTab.refreshChats();
@@ -306,6 +358,22 @@ public final class MainActivity extends Activity {
             startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SCREEN_SHARE);
         } catch (Throwable e) {
             UiKit.toast(this, "Không thể mở xin quyền chia sẻ màn hình: " + e.getMessage());
+        }
+    }
+
+    private void requestIgnoreBatteryOptimizations() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                CallListenerService.start(this);
+                UiKit.toast(this, "✓ Đã bật chế độ nhận cuộc gọi 24/7 không bị tắt nền!");
+                return;
+            }
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Throwable e) {
+            UiKit.toast(this, "Mở Cài đặt Pin > Không giới hạn cho SuperApp VN để nhận cuộc gọi 24/7.");
         }
     }
 
@@ -361,6 +429,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        CallListenerService.isAppInForeground = false;
         if (tiktokTab != null) tiktokTab.releasePlayer();
         if (callOverlay != null) callOverlay.closeCamera();
     }
@@ -368,6 +437,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        CallListenerService.isAppInForeground = true;
+        if (api != null && api.authToken != null && !api.authToken.isEmpty()) {
+            CallListenerService.start(this);
+        }
         if (api != null && api.isSignedIn() && selectedTab == 2 && tiktokTab != null
                 && (callOverlay == null || !callOverlay.isInCall())) {
             tiktokTab.setTabActive(true);
@@ -376,6 +449,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        CallListenerService.isAppInForeground = false;
         mainHandler.removeCallbacks(callPoller);
         if (tiktokTab != null) tiktokTab.releasePlayer();
         if (callOverlay != null) callOverlay.releaseAll();

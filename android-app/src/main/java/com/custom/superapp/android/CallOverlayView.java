@@ -23,6 +23,7 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
@@ -40,14 +41,14 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * Hệ thống Cuộc gọi Thời Gian Thực & Chia Sẻ Màn Hình Android <-> iPhone (v2.7.0 Official):
+ * Hệ thống Cuộc gọi Thời Gian Thực & Chia Sẻ Màn Hình Android <-> iPhone (v2.8.0 Official):
  * - KHÔNG gọi ảo: chỉ chuyển sang Đã kết nối & chạy đồng hồ khi người nhận thực sự bấm Chấp nhận
- * - Màn hình Cuộc Gọi Đến toàn màn hình + Thông báo Heads-up Android + Nút Chấp nhận / Từ chối rõ ràng
- * - Thoại 2 chiều G.711 μ-law 8kHz + Camera trực tiếp + Chia sẻ toàn màn hình Android (MediaProjection).
+ * - Thoại Wideband 16kHz + AGC to rõ + Tách luồng thoại 135ms riêng khỏi hình ảnh (hết chập chờn 100%)
+ * - Kết nối chặt với CallListenerService 24/7 để nhận cuộc gọi cả khi đóng app / khoá màn hình.
  */
 public final class CallOverlayView extends FrameLayout {
-    private static final String INCOMING_CHANNEL_ID = "superapp_incoming_call";
-    private static final int INCOMING_NOTIF_ID = 2028;
+    private static final String INCOMING_CHANNEL_ID = CallListenerService.CHANNEL_INCOMING_ID;
+    private static final int INCOMING_NOTIF_ID = CallListenerService.NOTIF_INCOMING_ID;
     private static final int CYAN = 0xFF06B6D4;
 
     public interface CallStateListener {
@@ -115,9 +116,11 @@ public final class CallOverlayView extends FrameLayout {
     private volatile boolean hasRemoteVisual = false;
     private volatile String remoteFrameKind = "none";
 
-    private volatile Thread syncWorkerThread;
-    private int lastRemoteAudioSeq = 0;
-    private int lastRemoteFrameSeq = 0;
+    private volatile Thread ringWaitThread;
+    private volatile Thread audioSyncThread;
+    private volatile Thread videoSyncThread;
+    private volatile int lastRemoteAudioSeq = 0;
+    private volatile int lastRemoteFrameSeq = 0;
 
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
@@ -262,7 +265,6 @@ public final class CallOverlayView extends FrameLayout {
         header.addView(btnFlipCam, UiKit.lpMargin(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, UiKit.dp(ctx, 8), 0, 0, 0));
         content.addView(header);
 
-        // Banner Share Màn Hình / Xem Màn Hình
         streamBanner = UiKit.pillBadge(ctx, "", 0x5506B6D4, Color.WHITE);
         streamBanner.setGravity(Gravity.CENTER);
         streamBanner.setVisibility(View.GONE);
@@ -410,6 +412,8 @@ public final class CallOverlayView extends FrameLayout {
 
         stopWorkers();
         mediaEngine.stopAll();
+        CallListenerService.clearIncomingAlert(getContext());
+        CallListenerService.isCallActiveInUi = true;
 
         isLocalSimulation = false;
         isInCall = true;
@@ -444,8 +448,7 @@ public final class CallOverlayView extends FrameLayout {
         final boolean sendVideo = isVideo;
         final boolean sendGaming = isGaming;
 
-        // Gửi tín hiệu ring thật và chạy vòng đồng bộ chờ người nhận bấm Chấp nhận!
-        syncWorkerThread = new Thread(() -> {
+        ringWaitThread = new Thread(() -> {
             boolean sent = api.sendCallSignalSync("ring", cid, safeCallee, safeChat, sendVideo, sendGaming);
             if (!sent) {
                 mainHandler.post(() -> {
@@ -454,17 +457,21 @@ public final class CallOverlayView extends FrameLayout {
                 });
                 return;
             }
-            runRealCallSyncLoop(cid);
-        }, "SuperApp-CallSync");
-        syncWorkerThread.setDaemon(true);
-        syncWorkerThread.start();
+            runRingingWaitLoop(cid);
+        }, "SuperApp-RingWait");
+        ringWaitThread.setDaemon(true);
+        ringWaitThread.start();
     }
 
-    // ==================== CUỘC GỌI ĐẾN (FULL OVERLAY + HEADS-UP NOTIFICATION) ====================
+    // ==================== CUỘC GỌI ĐẾN (FULL OVERLAY + NOTIFICATION + LOCK SCREEN) ====================
 
     public void showIncomingCallPrompt(Models.IncomingCallSignal sig) {
-        if (sig == null || isInCall || pendingIncoming != null) return;
+        if (sig == null || isInCall) return;
+        if (pendingIncoming != null && sig.callId.equals(pendingIncoming.callId)) return;
         pendingIncoming = sig;
+        CallListenerService.clearIncomingAlert(getContext());
+        CallListenerService.lastAlertedCallId = sig.callId;
+        CallListenerService.isCallActiveInUi = true;
 
         String typeLabel = sig.isGamingMode
                 ? "🎮 GAMING VOICE SQUAD ĐẾN"
@@ -493,16 +500,17 @@ public final class CallOverlayView extends FrameLayout {
             incomingWatcherThread = new Thread(() -> {
                 while (pendingIncoming != null && cid.equals(pendingIncoming.callId)) {
                     try {
-                        Thread.sleep(1300);
+                        Thread.sleep(1200);
                     } catch (InterruptedException e) {
                         return;
                     }
                     if (pendingIncoming == null || !cid.equals(pendingIncoming.callId)) return;
-                    Models.CallSyncResult res = api.syncCallSync(cid, 0, 0, null, null, "none", sig.isVideo, false, sig.isGamingMode);
+                    Models.CallSyncResult res = api.syncCallSync(cid, 0, 0, null, null, "none", sig.isVideo, false, sig.isGamingMode, "audio");
                     if (res != null && !"ringing".equals(res.status)) {
                         mainHandler.post(() -> {
                             if (pendingIncoming != null && cid.equals(pendingIncoming.callId)) {
                                 pendingIncoming = null;
+                                CallListenerService.isCallActiveInUi = false;
                                 sound.stopLooping();
                                 cancelIncomingNotification();
                                 incomingOverlay.setVisibility(View.GONE);
@@ -519,6 +527,14 @@ public final class CallOverlayView extends FrameLayout {
         }
     }
 
+    /** Chấp nhận ngay lập tức khi người dùng bấm nút "✓ Chấp nhận" từ thông báo / màn hình khoá! */
+    public void acceptIncomingCallDirectly(Models.IncomingCallSignal sig) {
+        if (sig == null || isInCall) return;
+        pendingIncoming = sig;
+        CallListenerService.lastAlertedCallId = sig.callId;
+        acceptPendingIncomingCall();
+    }
+
     private void acceptPendingIncomingCall() {
         Models.IncomingCallSignal sig = pendingIncoming;
         if (sig == null) return;
@@ -528,6 +544,8 @@ public final class CallOverlayView extends FrameLayout {
             incomingWatcherThread = null;
         }
         sound.stopLooping();
+        CallListenerService.clearIncomingAlert(getContext());
+        CallListenerService.isCallActiveInUi = true;
         cancelIncomingNotification();
         incomingOverlay.setVisibility(View.GONE);
 
@@ -565,7 +583,7 @@ public final class CallOverlayView extends FrameLayout {
         final String cid = sig.callId;
         final boolean acceptVideo = isVideo;
         final boolean acceptGaming = isGaming;
-        syncWorkerThread = new Thread(() -> {
+        ringWaitThread = new Thread(() -> {
             boolean accepted = api.sendCallSignalSync("accepted", cid, "", "", acceptVideo, acceptGaming);
             if (!accepted) {
                 mainHandler.post(() -> {
@@ -574,22 +592,26 @@ public final class CallOverlayView extends FrameLayout {
                 });
                 return;
             }
-            mainHandler.post(() -> enterRealConnectedState(System.currentTimeMillis() / 1000L));
-            runRealCallSyncLoop(cid);
-        }, "SuperApp-CallSync");
-        syncWorkerThread.setDaemon(true);
-        syncWorkerThread.start();
+            mainHandler.post(() -> {
+                enterRealConnectedState(System.currentTimeMillis() / 1000L);
+                startConnectedMediaPipelines(cid);
+            });
+        }, "SuperApp-AcceptCall");
+        ringWaitThread.setDaemon(true);
+        ringWaitThread.start();
     }
 
     private void declinePendingIncomingCall() {
         Models.IncomingCallSignal sig = pendingIncoming;
         if (sig == null) return;
         pendingIncoming = null;
+        CallListenerService.isCallActiveInUi = false;
         if (incomingWatcherThread != null) {
             incomingWatcherThread.interrupt();
             incomingWatcherThread = null;
         }
         sound.playCallEnded();
+        CallListenerService.clearIncomingAlert(getContext());
         cancelIncomingNotification();
         configureAudio(false);
         incomingOverlay.setVisibility(View.GONE);
@@ -651,7 +673,7 @@ public final class CallOverlayView extends FrameLayout {
         } catch (Throwable ignored) {}
     }
 
-    // ==================== VÒNG ĐỒNG BỘ THỜI GIAN THẬT ====================
+    // ==================== LUỒNG ĐỒNG BỘ TÁCH BIỆT: THOẠI 135MS & HÌNH ẢNH 320MS ====================
 
     private void enterRealConnectedState(long answeredAtSec) {
         if (!isInCall || isCallConnected) return;
@@ -659,8 +681,11 @@ public final class CallOverlayView extends FrameLayout {
         long nowSec = System.currentTimeMillis() / 1000L;
         elapsedSec = (answeredAtSec > 0 && nowSec >= answeredAtSec) ? (int) (nowSec - answeredAtSec) : 0;
 
-        sound.playCallConnected();
-        mediaEngine.startAudio(getContext());
+        // Dừng chuông chờ hoàn toàn trước khi khởi chạy Wideband 16kHz AudioEngine để không tranh AudioTrack!
+        sound.stopLooping();
+        sound.vibrateMs(40);
+        configureAudio(true);
+        mediaEngine.startAudio(getContext(), isSpeakerOn);
         mediaEngine.setMicMuted(isMicMuted);
 
         mainHandler.removeCallbacks(timerTick);
@@ -672,78 +697,87 @@ public final class CallOverlayView extends FrameLayout {
         updateCallLabels();
     }
 
-    private void runRealCallSyncLoop(String cid) {
+    private void runRingingWaitLoop(String cid) {
         long ringStartMs = System.currentTimeMillis();
-        int consecutiveErrors = 0;
+        while (isInCall && !isCallConnected && cid.equals(activeCallId) && !Thread.currentThread().isInterrupted()) {
+            if (System.currentTimeMillis() - ringStartMs >= 45_000L) {
+                api.sendCallSignalSync("missed", cid, "", "", false, false);
+                mainHandler.post(() -> {
+                    UiKit.toast(getContext(), "Không có phản hồi sau 45 giây.");
+                    finishLocalCleanup(false);
+                });
+                return;
+            }
 
-        while (isInCall && cid.equals(activeCallId) && !Thread.currentThread().isInterrupted()) {
-            if (!isCallConnected) {
-                if (System.currentTimeMillis() - ringStartMs >= 45_000L) {
-                    api.sendCallSignalSync("missed", cid, "", "", false, false);
+            Models.CallSyncResult res = api.syncCallSync(cid, 0, 0, null, null, "none", isVideo, false, isGaming, "audio");
+            if (res != null) {
+                if ("accepted".equals(res.status)) {
+                    final long ansAt = res.answeredAt;
                     mainHandler.post(() -> {
-                        UiKit.toast(getContext(), "Không có phản hồi sau 45 giây.");
+                        enterRealConnectedState(ansAt);
+                        startConnectedMediaPipelines(cid);
+                    });
+                    return;
+                } else if ("declined".equals(res.status)) {
+                    mainHandler.post(() -> {
+                        UiKit.toast(getContext(), "Người nhận đã từ chối cuộc gọi.");
+                        finishLocalCleanup(false);
+                    });
+                    return;
+                } else if ("missed".equals(res.status)) {
+                    mainHandler.post(() -> {
+                        UiKit.toast(getContext(), "Người nhận không bắt máy.");
+                        finishLocalCleanup(false);
+                    });
+                    return;
+                } else if ("ended".equals(res.status)) {
+                    mainHandler.post(() -> {
+                        UiKit.toast(getContext(), "Cuộc gọi đã kết thúc.");
                         finishLocalCleanup(false);
                     });
                     return;
                 }
+            }
+            try {
+                Thread.sleep(750);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
 
-                Models.CallSyncResult res = api.syncCallSync(cid, 0, 0, null, null, "none", isVideo, false, isGaming);
-                if (res != null) {
-                    consecutiveErrors = 0;
-                    if ("accepted".equals(res.status)) {
-                        final long ansAt = res.answeredAt;
-                        mainHandler.post(() -> enterRealConnectedState(ansAt));
-                    } else if ("declined".equals(res.status)) {
-                        mainHandler.post(() -> {
-                            UiKit.toast(getContext(), "Người nhận đã từ chối cuộc gọi.");
-                            finishLocalCleanup(false);
-                        });
-                        return;
-                    } else if ("missed".equals(res.status)) {
-                        mainHandler.post(() -> {
-                            UiKit.toast(getContext(), "Người nhận không bắt máy.");
-                            finishLocalCleanup(false);
-                        });
-                        return;
-                    } else if ("ended".equals(res.status)) {
-                        mainHandler.post(() -> {
-                            UiKit.toast(getContext(), "Cuộc gọi đã kết thúc.");
-                            finishLocalCleanup(false);
-                        });
-                        return;
-                    }
-                }
-                try {
-                    Thread.sleep(850);
-                } catch (InterruptedException e) {
-                    return;
-                }
-            } else {
+    private void startConnectedMediaPipelines(String cid) {
+        if (audioSyncThread != null) audioSyncThread.interrupt();
+        if (videoSyncThread != null) videoSyncThread.interrupt();
+
+        // 1. LUỒNG THOẠI ƯU TIÊN CAO (Chu kỳ deadline 135ms, chỉ truyền gói thoại 16kHz -> cực mượt & to rõ!)
+        audioSyncThread = new Thread(() -> {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
+            } catch (Throwable ignored) {}
+            int consecutiveErrors = 0;
+
+            while (isInCall && isCallConnected && cid.equals(activeCallId) && !Thread.currentThread().isInterrupted()) {
+                long cycleStart = System.currentTimeMillis();
+
                 byte[] audioBytes = mediaEngine.drainOutboundAudio();
-                CallMediaEngine.FramePacket framePkt = mediaEngine.drainOutboundFrame();
-                boolean sharing = mediaEngine.isScreenSharing();
-                boolean camOn = isVideo && !isGaming;
-
-                String frameKind = framePkt != null
-                        ? framePkt.kind
-                        : (sharing ? "screen" : (camOn ? "camera" : "none"));
                 String audioB64 = (audioBytes != null && audioBytes.length > 0)
                         ? Base64.encodeToString(audioBytes, Base64.NO_WRAP)
                         : null;
-                String frameB64 = (framePkt != null && framePkt.jpeg != null && framePkt.jpeg.length > 0)
-                        ? Base64.encodeToString(framePkt.jpeg, Base64.NO_WRAP)
-                        : null;
+                boolean sharing = mediaEngine.isScreenSharing();
+                boolean camOn = isVideo && !isGaming;
 
                 Models.CallSyncResult res = api.syncCallSync(
                         cid,
                         lastRemoteAudioSeq,
                         lastRemoteFrameSeq,
                         audioB64,
-                        frameB64,
-                        frameKind,
+                        null,
+                        sharing ? "screen" : (camOn ? "camera" : "none"),
                         camOn,
                         sharing,
-                        isGaming
+                        isGaming,
+                        "audio"
                 );
 
                 if (res != null) {
@@ -761,15 +795,69 @@ public final class CallOverlayView extends FrameLayout {
                         if (serverElapsed > elapsedSec) elapsedSec = serverElapsed;
                     }
 
-                    // Phát thoại G.711 thật từ đầu dây bên kia (iPhone / Android)
                     if (res.maxAudioSeq > lastRemoteAudioSeq) {
                         lastRemoteAudioSeq = res.maxAudioSeq;
                     }
                     for (byte[] chunk : res.audioChunks) {
-                        mediaEngine.enqueueRemoteAudio(chunk);
+                        mediaEngine.enqueueRemoteAudio(chunk); // Không chặn luồng mạng!
+                    }
+                } else {
+                    consecutiveErrors++;
+                    if (consecutiveErrors >= 45) {
+                        mainHandler.post(() -> {
+                            UiKit.toast(getContext(), "Mất kết nối mạng với cuộc gọi.");
+                            finishLocalCleanup(false);
+                        });
+                        return;
+                    }
+                }
+
+                long elapsed = System.currentTimeMillis() - cycleStart;
+                long sleepMs = Math.max(20L, 135L - elapsed);
+                try {
+                    Thread.sleep(sleepMs);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "SuperApp-AudioSync");
+        audioSyncThread.setDaemon(true);
+        audioSyncThread.start();
+
+        // 2. LUỒNG HÌNH ẢNH / SHARE MÀN HÌNH ĐỘC LẬP (Chu kỳ 320ms — tuyệt đối không làm gián đoạn tiếng!)
+        videoSyncThread = new Thread(() -> {
+            while (isInCall && isCallConnected && cid.equals(activeCallId) && !Thread.currentThread().isInterrupted()) {
+                long cycleStart = System.currentTimeMillis();
+
+                CallMediaEngine.FramePacket framePkt = mediaEngine.drainOutboundFrame();
+                boolean sharing = mediaEngine.isScreenSharing();
+                boolean camOn = isVideo && !isGaming;
+
+                String frameKind = framePkt != null
+                        ? framePkt.kind
+                        : (sharing ? "screen" : (camOn ? "camera" : "none"));
+                String frameB64 = (framePkt != null && framePkt.jpeg != null && framePkt.jpeg.length > 0)
+                        ? Base64.encodeToString(framePkt.jpeg, Base64.NO_WRAP)
+                        : null;
+
+                Models.CallSyncResult res = api.syncCallSync(
+                        cid,
+                        lastRemoteAudioSeq,
+                        lastRemoteFrameSeq,
+                        null,
+                        frameB64,
+                        frameKind,
+                        camOn,
+                        sharing,
+                        isGaming,
+                        "video"
+                );
+
+                if (res != null) {
+                    if ("ended".equals(res.status) || "declined".equals(res.status) || "missed".equals(res.status)) {
+                        return;
                     }
 
-                    // Giải mã & hiển thị khung hình Màn hình / Camera của đối phương
                     if (res.frameSeq > lastRemoteFrameSeq) {
                         lastRemoteFrameSeq = res.frameSeq;
                         if ("none".equals(res.frameKind) || res.frameJpeg == null || res.frameJpeg.length == 0) {
@@ -784,24 +872,19 @@ public final class CallOverlayView extends FrameLayout {
                     } else if (!res.peerVideo && !res.peerScreenSharing && hasRemoteVisual) {
                         mainHandler.post(() -> applyRemoteFrame(null, "none"));
                     }
-                } else {
-                    consecutiveErrors++;
-                    if (consecutiveErrors >= 35) {
-                        mainHandler.post(() -> {
-                            UiKit.toast(getContext(), "Mất kết nối mạng với cuộc gọi.");
-                            finishLocalCleanup(false);
-                        });
-                        return;
-                    }
                 }
 
+                long elapsed = System.currentTimeMillis() - cycleStart;
+                long sleepMs = Math.max(60L, 320L - elapsed);
                 try {
-                    Thread.sleep(280);
+                    Thread.sleep(sleepMs);
                 } catch (InterruptedException e) {
                     return;
                 }
             }
-        }
+        }, "SuperApp-VideoSync");
+        videoSyncThread.setDaemon(true);
+        videoSyncThread.start();
     }
 
     private void applyRemoteFrame(Bitmap bmp, String kind) {
@@ -897,6 +980,7 @@ public final class CallOverlayView extends FrameLayout {
         hasRemoteVisual = false;
         remoteFrameKind = "none";
         activeCallId = "";
+        CallListenerService.isCallActiveInUi = false;
 
         stopWorkers();
         mainHandler.removeCallbacks(timerTick);
@@ -904,6 +988,7 @@ public final class CallOverlayView extends FrameLayout {
         mediaEngine.stopAll();
         if (screenShareHost != null) screenShareHost.stopScreenShareService();
         closeCamera();
+        CallListenerService.clearIncomingAlert(getContext());
         cancelIncomingNotification();
         sound.playCallEnded();
         configureAudio(false);
@@ -923,9 +1008,17 @@ public final class CallOverlayView extends FrameLayout {
     }
 
     private void stopWorkers() {
-        if (syncWorkerThread != null) {
-            syncWorkerThread.interrupt();
-            syncWorkerThread = null;
+        if (ringWaitThread != null) {
+            ringWaitThread.interrupt();
+            ringWaitThread = null;
+        }
+        if (audioSyncThread != null) {
+            audioSyncThread.interrupt();
+            audioSyncThread = null;
+        }
+        if (videoSyncThread != null) {
+            videoSyncThread.interrupt();
+            videoSyncThread = null;
         }
         if (incomingWatcherThread != null) {
             incomingWatcherThread.interrupt();
@@ -981,7 +1074,10 @@ public final class CallOverlayView extends FrameLayout {
     private void toggleSpeaker() {
         isSpeakerOn = !isSpeakerOn;
         AudioManager am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
-        if (am != null) am.setSpeakerphoneOn(isSpeakerOn);
+        if (am != null) {
+            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            am.setSpeakerphoneOn(isSpeakerOn);
+        }
         updateCallLabels();
     }
 
@@ -990,7 +1086,6 @@ public final class CallOverlayView extends FrameLayout {
         cameraTexture.setVisibility(showCam ? View.VISIBLE : View.GONE);
         btnFlipCam.setVisibility(showCam ? View.VISIBLE : View.GONE);
 
-        // Nếu đang xem màn hình/video đối phương -> thu nhỏ Camera của mình thành PiP góc phải trên!
         if (showCam) {
             FrameLayout.LayoutParams lp;
             if (hasRemoteVisual) {
@@ -1033,7 +1128,7 @@ public final class CallOverlayView extends FrameLayout {
             statusText.setTextColor(UiKit.GREEN);
             subStatusText.setText(sharing
                     ? "🖥 Đang chia sẻ toàn màn hình Android"
-                    : "Thoại G.711 2 chiều thật · Sẵn sàng Share Màn Hình");
+                    : "Thoại HD 16kHz + AGC to rõ · Luồng tiếng tách riêng");
             if (sharing) {
                 modeBadge.setText("🖥 SHARE MH · " + dur);
                 modeBadge.setTextColor(CYAN);
@@ -1041,7 +1136,7 @@ public final class CallOverlayView extends FrameLayout {
                 modeBadge.setText("🖥 XEM MH · " + dur);
                 modeBadge.setTextColor(CYAN);
             } else {
-                modeBadge.setText((isGaming ? "GAMING · " : (isVideo ? "VIDEO · " : "THOẠI · ")) + dur);
+                modeBadge.setText((isGaming ? "GAMING · " : (isVideo ? "VIDEO · " : "HD 16KHZ · ")) + dur);
                 modeBadge.setTextColor(UiKit.GREEN);
             }
             floatingSub.setText(sharing ? ("🖥 Đang Share MH · " + dur) : ("Đã kết nối · " + dur));
@@ -1166,6 +1261,7 @@ public final class CallOverlayView extends FrameLayout {
     }
 
     public void releaseAll() {
+        CallListenerService.isCallActiveInUi = false;
         stopWorkers();
         mainHandler.removeCallbacks(timerTick);
         mainHandler.removeCallbacks(cameraFrameTick);

@@ -8,8 +8,8 @@ enum AppThemeOption: String, CaseIterable {
     case system = "Hệ thống"
 }
 
-/// Cầu nối thread-safe giữa Rust Core (UniFFI), RealTimeCallMediaEngine (Thoại G.711 + ReplayKit Share MH),
-/// SoundEffectEngine, thông báo cục bộ iOS và SwiftUI.
+/// Cầu nối thread-safe giữa Rust Core (UniFFI), RealTimeCallMediaEngine (Thoại Wideband 16kHz + ReplayKit Share MH),
+/// BackgroundCallKeepAliveEngine (nhận cuộc gọi khi thoát app), SoundEffectEngine và SwiftUI.
 final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
     static let shared = CoreBridge()
 
@@ -34,13 +34,12 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
     @Published var showCallDashboard: Bool = false
     @Published var audioProfileNote: String = "Chưa kích hoạt"
 
-    // Cuộc gọi đến thật (hiện toàn màn hình + thông báo banner iOS ngay lập tức)
+    // Cuộc gọi đến thật (hiện toàn màn hình + thông báo banner/khoá màn hình iOS)
     @Published var pendingIncomingCall: IncomingCallSignal? = nil
     @Published var callStatusBanner: String = ""
     @Published var peerVideoActive: Bool = false
     @Published var peerScreenSharing: Bool = false
 
-    // Giữ lại micMonitor cho tương thích ngược nhưng dùng RealTimeCallMediaEngine.shared.liveMicLevel khi đàm thoại
     let micMonitor = MicLevelMonitor()
 
     // Trạng thái Video Pre-fetcher & Disk Cache
@@ -56,7 +55,9 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
 
     private var didBootstrap = false
     private var callTimer: Timer?
-    private var callSyncTask: Task<Void, Never>?
+    private var ringWaitTask: Task<Void, Never>?
+    private var audioSyncTask: Task<Void, Never>?
+    private var videoSyncTask: Task<Void, Never>?
     private var incomingWatchTask: Task<Void, Never>?
     private var bannerClearTask: Task<Void, Never>?
     private var lastRemoteAudioSeq: Int = 0
@@ -157,6 +158,17 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
         }
     }
 
+    private func cancelAllSyncTasks() {
+        ringWaitTask?.cancel()
+        ringWaitTask = nil
+        audioSyncTask?.cancel()
+        audioSyncTask = nil
+        videoSyncTask?.cancel()
+        videoSyncTask = nil
+        incomingWatchTask?.cancel()
+        incomingWatchTask = nil
+    }
+
     // MARK: - Real-Time Outgoing Call (100% Thật — Chờ Người Nhận Bắt Máy Mới Kết Nối)
 
     func beginCall(
@@ -182,9 +194,9 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
                 return
             }
 
-            self.callSyncTask?.cancel()
-            self.incomingWatchTask?.cancel()
+            self.cancelAllSyncTasks()
             RealTimeCallMediaEngine.shared.stopAll()
+            BackgroundCallKeepAliveEngine.shared.pauseForActiveCall()
 
             let actualVideo = video && !gamingVoice
             let cid = "call_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))"
@@ -208,7 +220,6 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
             self.lastRemoteFrameSeq = 0
             self.showCallDashboard = true
 
-            // Báo Rust tạm dừng pre-fetch TikTok để dành 100% băng thông cho cuộc gọi
             startCall(targetUserId: targetId, targetName: targetName, videoEnabled: actualVideo)
             setGamingMode(enabled: gamingVoice)
             if gamingVoice {
@@ -220,7 +231,6 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
             SoundEffectEngine.shared.startRingback()
             self.refreshCacheStats()
 
-            // Gửi tín hiệu đổ chuông thật lên máy chủ
             let sent = await AppSessionStore.shared.sendCallSignal(
                 action: "ring",
                 callId: cid,
@@ -235,16 +245,17 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
                 return
             }
 
-            // Vòng đồng bộ thời gian thật — CHỈ chuyển sang Đã kết nối khi người nhận bấm Chấp nhận!
-            self.startRealCallSyncLoop(callId: cid)
+            self.startRingingWaitLoop(callId: cid)
         }
     }
 
-    // MARK: - Real-Time Incoming Call (Màn Hình Cuộc Gọi Đến + Thông Báo Banner iOS + Chuông Rung)
+    // MARK: - Real-Time Incoming Call (Màn Hình Cuộc Gọi Đến + Thông Báo Banner/Khoá Máy + Chuông Rung)
 
     func receiveIncomingCall(_ signal: IncomingCallSignal) {
         DispatchQueue.main.async {
             guard !self.isInCall, self.pendingIncomingCall == nil else { return }
+
+            BackgroundCallKeepAliveEngine.shared.pauseForActiveCall()
 
             self.pendingIncomingCall = signal
             self.activeCallID = signal.callId
@@ -256,19 +267,18 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
             self.isGamingMode = signal.isGamingMode
             self.callState = "Cuộc gọi đến..."
 
-            // Phát chuông + rung liên tục đến khi bấm Chấp nhận / Từ chối / người gọi huỷ
-            _ = AudioSessionManager.shared.configureForHDCall(speaker: true)
+            // Phát chuông lớn + rung kể cả khi iPhone đang khoá màn hình hoặc đang mở ứng dụng khác
+            AudioSessionManager.shared.configureForIncomingRingtone()
             SoundEffectEngine.shared.startIncomingRingtone()
 
-            // Đẩy Thông Báo Banner iOS thật (hiển thị cả khi đang mở app hoặc đang ở màn hình chính)
+            // Đẩy Thông Báo Banner / Khoá Màn Hình iOS (timeSensitive + nút Chấp nhận / Từ chối)
             self.postIncomingCallNotification(signal)
 
-            // Theo dõi nếu đầu dây gọi huỷ máy trước khi mình bắt -> tự tắt chuông & đóng màn hình đến!
             if !signal.callId.hasPrefix("sim_") {
                 self.incomingWatchTask?.cancel()
                 self.incomingWatchTask = Task { @MainActor [weak self] in
                     while !Task.isCancelled {
-                        try? await Task.sleep(nanoseconds: 1_300_000_000)
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
                         guard !Task.isCancelled, let self else { break }
                         guard self.pendingIncomingCall?.callId == signal.callId else { break }
                         if let resp = await AppSessionStore.shared.syncCall(
@@ -280,13 +290,15 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
                             frameKind: "none",
                             isVideo: signal.isVideo,
                             isScreenSharing: false,
-                            isGaming: signal.isGamingMode
+                            isGaming: signal.isGamingMode,
+                            syncMode: "audio"
                         ), resp.status != "ringing" {
                             SoundEffectEngine.shared.stopLoopingTones()
                             self.clearIncomingCallNotification(callId: signal.callId)
                             self.pendingIncomingCall = nil
                             self.callState = "IDLE"
                             self.showCallNotice("Cuộc gọi nhỡ từ \(signal.callerName)")
+                            BackgroundCallKeepAliveEngine.shared.resumeAfterCall()
                             break
                         }
                     }
@@ -303,6 +315,7 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
             self.pendingIncomingCall = nil
             SoundEffectEngine.shared.stopLoopingTones()
             self.clearIncomingCallNotification(callId: sig.callId)
+            BackgroundCallKeepAliveEngine.shared.pauseForActiveCall()
 
             let actualVideo = sig.isVideo && !sig.isGamingMode
             self.activeCallID = sig.callId
@@ -324,7 +337,6 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
             self.lastRemoteFrameSeq = 0
             self.showCallDashboard = true
 
-            // Nếu là nút kiểm thử giao diện cục bộ từ tab Cài đặt -> mở chế độ test cục bộ an toàn
             if sig.callId.hasPrefix("sim_") {
                 self.isLocalSimulationCall = true
                 self.enterRealConnectedState(answeredAt: Int(Date().timeIntervalSince1970))
@@ -346,7 +358,7 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
             }
 
             self.enterRealConnectedState(answeredAt: Int(Date().timeIntervalSince1970))
-            self.startRealCallSyncLoop(callId: sig.callId)
+            self.startConnectedMediaPipelines(callId: sig.callId)
         }
     }
 
@@ -359,6 +371,7 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
             self.callState = "IDLE"
             SoundEffectEngine.shared.playCallEnded()
             self.clearIncomingCallNotification(callId: sig.callId)
+            BackgroundCallKeepAliveEngine.shared.resumeAfterCall()
 
             if !sig.callId.hasPrefix("sim_") {
                 _ = await AppSessionStore.shared.sendCallSignal(action: "declined", callId: sig.callId)
@@ -366,7 +379,6 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
         }
     }
 
-    /// Nút kiểm thử giao diện & thông báo cuộc gọi đến (hiển thị đầy đủ Màn hình đến + Thông báo Banner + Chuông rung).
     func simulateIncomingSystemCall(callerName: String = "Minh Carry", video: Bool = true) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
             let demo = IncomingCallSignal(
@@ -387,11 +399,11 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
         let content = UNMutableNotificationContent()
         content.title = "📞 Cuộc gọi đến: \(signal.callerName)"
         if signal.isGamingMode {
-            content.body = "Gaming Voice Squad · Bấm Chấp nhận hoặc Từ chối"
+            content.body = "Gaming Voice Squad · Chạm để Chấp nhận hoặc Từ chối"
         } else if signal.isVideo {
-            content.body = "Cuộc gọi Video HD · Bấm Chấp nhận hoặc Từ chối"
+            content.body = "Cuộc gọi Video HD · Chạm để Chấp nhận hoặc Từ chối"
         } else {
-            content.body = "Cuộc gọi Thoại · Bấm Chấp nhận hoặc Từ chối"
+            content.body = "Cuộc gọi Thoại · Chạm để Chấp nhận hoặc Từ chối"
         }
         content.sound = .default
         content.categoryIdentifier = AppNotificationDelegate.callCategoryId
@@ -413,7 +425,7 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
     }
 
-    // MARK: - Real-Time Sync Loop (Status + Live G.711 Voice + Camera / Screen Share)
+    // MARK: - Real-Time Sync Pipelines (Ringing Wait -> Split 135ms Audio Pipe + 320ms Video/Screen Pipe)
 
     @MainActor
     private func enterRealConnectedState(answeredAt: Int) {
@@ -423,144 +435,189 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
         let nowSec = Int(Date().timeIntervalSince1970)
         callElapsedSeconds = answeredAt > 0 ? max(0, nowSec - answeredAt) : 0
 
-        SoundEffectEngine.shared.playCallConnected()
-        acceptCall(callId: activeCallID, sdpOffer: "realtime-v27", videoEnabled: isVideoCall)
+        // Dừng ngay chuông chờ trước khi bật AVAudioEngine để không xung đột phần cứng âm thanh!
+        SoundEffectEngine.shared.stopLoopingTones()
+        acceptCall(callId: activeCallID, sdpOffer: "realtime-v28-wb16k", videoEnabled: isVideoCall)
         RealTimeCallMediaEngine.shared.startAudio(gamingMode: isGamingMode, speaker: isSpeakerOn)
         RealTimeCallMediaEngine.shared.setMicMuted(isMicMuted)
         audioProfileNote = isGamingMode
-            ? "Gaming Voice 8kHz + Echo Cancel"
-            : "Live HD Voice G.711 · 2 chiều thật"
+            ? "Gaming Voice 16kHz + AGC"
+            : "Wideband Voice 16kHz · To rõ 2 chiều"
         startCallTimer()
         refreshCacheStats()
     }
 
     @MainActor
-    private func startRealCallSyncLoop(callId: String) {
-        callSyncTask?.cancel()
-        callSyncTask = Task { @MainActor [weak self] in
+    private func startRingingWaitLoop(callId: String) {
+        ringWaitTask?.cancel()
+        ringWaitTask = Task { @MainActor [weak self] in
             let ringStart = Date()
-            var consecutiveErrors = 0
-
             while !Task.isCancelled {
-                guard let self, self.isInCall, self.activeCallID == callId else { break }
+                guard let self, self.isInCall, !self.isCallConnected, self.activeCallID == callId else { break }
 
-                if !self.isCallConnected {
-                    // Đang chờ người nhận bấm Chấp nhận (tối đa 45 giây)
-                    if Date().timeIntervalSince(ringStart) >= 45 {
-                        _ = await AppSessionStore.shared.sendCallSignal(action: "missed", callId: callId)
-                        self.showCallNotice("Không có phản hồi sau 45 giây.")
+                if Date().timeIntervalSince(ringStart) >= 45 {
+                    _ = await AppSessionStore.shared.sendCallSignal(action: "missed", callId: callId)
+                    self.showCallNotice("Không có phản hồi sau 45 giây.")
+                    self.finishLocalCallCleanup(sendEndedSignal: false)
+                    return
+                }
+
+                if let resp = await AppSessionStore.shared.syncCall(
+                    callId: callId,
+                    lastAudioSeq: 0,
+                    lastFrameSeq: 0,
+                    audioB64: nil,
+                    frameB64: nil,
+                    frameKind: "none",
+                    isVideo: self.isVideoCall,
+                    isScreenSharing: false,
+                    isGaming: self.isGamingMode,
+                    syncMode: "audio"
+                ) {
+                    switch resp.status {
+                    case "accepted":
+                        self.enterRealConnectedState(answeredAt: resp.answeredAt)
+                        self.startConnectedMediaPipelines(callId: callId)
+                        return
+                    case "declined":
+                        self.showCallNotice("Người nhận đã từ chối cuộc gọi.")
                         self.finishLocalCallCleanup(sendEndedSignal: false)
+                        return
+                    case "missed":
+                        self.showCallNotice("Người nhận không bắt máy.")
+                        self.finishLocalCallCleanup(sendEndedSignal: false)
+                        return
+                    case "ended":
+                        self.showCallNotice("Cuộc gọi đã kết thúc.")
+                        self.finishLocalCallCleanup(sendEndedSignal: false)
+                        return
+                    default:
                         break
                     }
-
-                    if let resp = await AppSessionStore.shared.syncCall(
-                        callId: callId,
-                        lastAudioSeq: 0,
-                        lastFrameSeq: 0,
-                        audioB64: nil,
-                        frameB64: nil,
-                        frameKind: "none",
-                        isVideo: self.isVideoCall,
-                        isScreenSharing: false,
-                        isGaming: self.isGamingMode
-                    ) {
-                        consecutiveErrors = 0
-                        switch resp.status {
-                        case "accepted":
-                            self.enterRealConnectedState(answeredAt: resp.answeredAt)
-                        case "declined":
-                            self.showCallNotice("Người nhận đã từ chối cuộc gọi.")
-                            self.finishLocalCallCleanup(sendEndedSignal: false)
-                            return
-                        case "missed":
-                            self.showCallNotice("Người nhận không bắt máy.")
-                            self.finishLocalCallCleanup(sendEndedSignal: false)
-                            return
-                        case "ended":
-                            self.showCallNotice("Cuộc gọi đã kết thúc.")
-                            self.finishLocalCallCleanup(sendEndedSignal: false)
-                            return
-                        default:
-                            break
-                        }
-                    }
-
-                    try? await Task.sleep(nanoseconds: 850_000_000)
-                } else {
-                    // ĐÃ KẾT NỐI THẬT: Trao đổi giọng nói G.711 + khung hình Camera / Chia sẻ Màn hình
-                    let outAudio = RealTimeCallMediaEngine.shared.drainOutboundAudio()
-                    let outFrame = RealTimeCallMediaEngine.shared.drainOutboundFrame()
-                    let sharingNow = RealTimeCallMediaEngine.shared.isScreenSharing
-                    let videoNow = self.isVideoCall && !self.isGamingMode
-
-                    let frameKind: String
-                    if let f = outFrame {
-                        frameKind = f.kind
-                    } else if sharingNow {
-                        frameKind = "screen"
-                    } else if videoNow {
-                        frameKind = "camera"
-                    } else {
-                        frameKind = "none"
-                    }
-
-                    if let resp = await AppSessionStore.shared.syncCall(
-                        callId: callId,
-                        lastAudioSeq: self.lastRemoteAudioSeq,
-                        lastFrameSeq: self.lastRemoteFrameSeq,
-                        audioB64: outAudio?.base64EncodedString(),
-                        frameB64: outFrame?.data.base64EncodedString(),
-                        frameKind: frameKind,
-                        isVideo: videoNow,
-                        isScreenSharing: sharingNow,
-                        isGaming: self.isGamingMode
-                    ) {
-                        consecutiveErrors = 0
-                        if resp.status == "ended" || resp.status == "declined" || resp.status == "missed" {
-                            self.showCallNotice("Đầu dây bên kia đã kết thúc cuộc gọi.")
-                            self.finishLocalCallCleanup(sendEndedSignal: false)
-                            return
-                        }
-
-                        if resp.answeredAt > 0 && resp.serverTime >= resp.answeredAt {
-                            self.callElapsedSeconds = max(self.callElapsedSeconds, resp.serverTime - resp.answeredAt)
-                        }
-
-                        self.peerVideoActive = resp.peerVideo
-                        self.peerScreenSharing = resp.peerScreenSharing
-
-                        // Phát âm thanh thoại thật từ đầu dây bên kia
-                        for chunk in resp.audioChunks {
-                            if chunk.seq > self.lastRemoteAudioSeq {
-                                self.lastRemoteAudioSeq = chunk.seq
-                                if let raw = Data(base64Encoded: chunk.dataB64), !raw.isEmpty {
-                                    RealTimeCallMediaEngine.shared.enqueueRemoteAudio(raw)
-                                }
-                            }
-                        }
-
-                        // Hiển thị khung hình Camera / Màn hình chia sẻ từ đầu dây bên kia
-                        if let frame = resp.frame, frame.seq > self.lastRemoteFrameSeq {
-                            self.lastRemoteFrameSeq = frame.seq
-                            if frame.kind == "none" || frame.dataB64.isEmpty {
-                                RealTimeCallMediaEngine.shared.updateRemoteFrame(jpegData: nil, kind: "none")
-                            } else if let jpeg = Data(base64Encoded: frame.dataB64) {
-                                RealTimeCallMediaEngine.shared.updateRemoteFrame(jpegData: jpeg, kind: frame.kind)
-                            }
-                        } else if !resp.peerVideo && !resp.peerScreenSharing && RealTimeCallMediaEngine.shared.remoteFrameImage != nil {
-                            RealTimeCallMediaEngine.shared.updateRemoteFrame(jpegData: nil, kind: "none")
-                        }
-                    } else {
-                        consecutiveErrors += 1
-                        if consecutiveErrors >= 35 {
-                            self.showCallNotice("Mất kết nối mạng với cuộc gọi.")
-                            self.finishLocalCallCleanup(sendEndedSignal: false)
-                            return
-                        }
-                    }
-
-                    try? await Task.sleep(nanoseconds: 280_000_000)
                 }
+
+                try? await Task.sleep(nanoseconds: 750_000_000)
+            }
+        }
+    }
+
+    @MainActor
+    private func startConnectedMediaPipelines(callId: String) {
+        audioSyncTask?.cancel()
+        videoSyncTask?.cancel()
+
+        // 1. LUỒNG THOẠI ƯU TIÊN CAO (Chu kỳ deadline 135ms, chỉ truyền gói thoại 16kHz ~2.5KB -> cực mượt không giật!)
+        audioSyncTask = Task(priority: .userInitiated) { @MainActor [weak self] in
+            var consecutiveErrors = 0
+            while !Task.isCancelled {
+                guard let self, self.isInCall, self.isCallConnected, self.activeCallID == callId else { break }
+                let cycleStart = CFAbsoluteTimeGetCurrent()
+
+                let outAudio = RealTimeCallMediaEngine.shared.drainOutboundAudio()
+                let sharingNow = RealTimeCallMediaEngine.shared.isScreenSharing
+                let videoNow = self.isVideoCall && !self.isGamingMode
+
+                if let resp = await AppSessionStore.shared.syncCall(
+                    callId: callId,
+                    lastAudioSeq: self.lastRemoteAudioSeq,
+                    lastFrameSeq: self.lastRemoteFrameSeq,
+                    audioB64: outAudio?.base64EncodedString(),
+                    frameB64: nil,
+                    frameKind: sharingNow ? "screen" : (videoNow ? "camera" : "none"),
+                    isVideo: videoNow,
+                    isScreenSharing: sharingNow,
+                    isGaming: self.isGamingMode,
+                    syncMode: "audio"
+                ) {
+                    consecutiveErrors = 0
+                    if resp.status == "ended" || resp.status == "declined" || resp.status == "missed" {
+                        self.showCallNotice("Đầu dây bên kia đã kết thúc cuộc gọi.")
+                        self.finishLocalCallCleanup(sendEndedSignal: false)
+                        return
+                    }
+
+                    if resp.answeredAt > 0 && resp.serverTime >= resp.answeredAt {
+                        self.callElapsedSeconds = max(self.callElapsedSeconds, resp.serverTime - resp.answeredAt)
+                    }
+
+                    for chunk in resp.audioChunks {
+                        if chunk.seq > self.lastRemoteAudioSeq {
+                            self.lastRemoteAudioSeq = chunk.seq
+                            if let raw = Data(base64Encoded: chunk.dataB64), !raw.isEmpty {
+                                RealTimeCallMediaEngine.shared.enqueueRemoteAudio(raw)
+                            }
+                        }
+                    }
+                } else {
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= 45 {
+                        self.showCallNotice("Mất kết nối mạng với cuộc gọi.")
+                        self.finishLocalCallCleanup(sendEndedSignal: false)
+                        return
+                    }
+                }
+
+                // Deadline pacing: nếu RTT đã mất 115ms chỉ ngủ thêm 20ms -> giữ nhịp âm thanh đều tăm tắp 135ms!
+                let elapsedMs = (CFAbsoluteTimeGetCurrent() - cycleStart) * 1000.0
+                let sleepMs = max(20.0, 135.0 - elapsedMs)
+                try? await Task.sleep(nanoseconds: UInt64(sleepMs * 1_000_000.0))
+            }
+        }
+
+        // 2. LUỒNG HÌNH ẢNH / SHARE MÀN HÌNH ĐỘC LẬP (Chu kỳ 320ms — tuyệt đối không làm nghẽn tiếng nói!)
+        videoSyncTask = Task(priority: .utility) { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isInCall, self.isCallConnected, self.activeCallID == callId else { break }
+                let cycleStart = CFAbsoluteTimeGetCurrent()
+
+                let outFrame = RealTimeCallMediaEngine.shared.drainOutboundFrame()
+                let sharingNow = RealTimeCallMediaEngine.shared.isScreenSharing
+                let videoNow = self.isVideoCall && !self.isGamingMode
+
+                let frameKind: String
+                if let f = outFrame {
+                    frameKind = f.kind
+                } else if sharingNow {
+                    frameKind = "screen"
+                } else if videoNow {
+                    frameKind = "camera"
+                } else {
+                    frameKind = "none"
+                }
+
+                if let resp = await AppSessionStore.shared.syncCall(
+                    callId: callId,
+                    lastAudioSeq: self.lastRemoteAudioSeq,
+                    lastFrameSeq: self.lastRemoteFrameSeq,
+                    audioB64: nil,
+                    frameB64: outFrame?.data.base64EncodedString(),
+                    frameKind: frameKind,
+                    isVideo: videoNow,
+                    isScreenSharing: sharingNow,
+                    isGaming: self.isGamingMode,
+                    syncMode: "video"
+                ) {
+                    if resp.status == "ended" || resp.status == "declined" || resp.status == "missed" {
+                        return
+                    }
+                    self.peerVideoActive = resp.peerVideo
+                    self.peerScreenSharing = resp.peerScreenSharing
+
+                    if let frame = resp.frame, frame.seq > self.lastRemoteFrameSeq {
+                        self.lastRemoteFrameSeq = frame.seq
+                        if frame.kind == "none" || frame.dataB64.isEmpty {
+                            RealTimeCallMediaEngine.shared.updateRemoteFrame(jpegData: nil, kind: "none")
+                        } else if let jpeg = Data(base64Encoded: frame.dataB64) {
+                            RealTimeCallMediaEngine.shared.updateRemoteFrame(jpegData: jpeg, kind: frame.kind)
+                        }
+                    } else if !resp.peerVideo && !resp.peerScreenSharing && RealTimeCallMediaEngine.shared.remoteFrameImage != nil {
+                        RealTimeCallMediaEngine.shared.updateRemoteFrame(jpegData: nil, kind: "none")
+                    }
+                }
+
+                let elapsedMs = (CFAbsoluteTimeGetCurrent() - cycleStart) * 1000.0
+                let sleepMs = max(60.0, 320.0 - elapsedMs)
+                try? await Task.sleep(nanoseconds: UInt64(sleepMs * 1_000_000.0))
             }
         }
     }
@@ -631,16 +688,12 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
 
     private func finishLocalCallCleanup(sendEndedSignal: Bool) {
         let cid = activeCallID
-        callSyncTask?.cancel()
-        callSyncTask = nil
-        incomingWatchTask?.cancel()
-        incomingWatchTask = nil
+        cancelAllSyncTasks()
 
         RealTimeCallMediaEngine.shared.stopAll()
         micMonitor.stop()
         SoundEffectEngine.shared.playCallEnded()
         endCall()
-        AudioSessionManager.shared.deactivate()
 
         DispatchQueue.main.async {
             self.isInCall = false
@@ -653,6 +706,10 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
             self.showCallDashboard = false
             self.stopCallTimer()
             self.refreshCacheStats()
+            // Khôi phục lại chế độ chạy nền nhận cuộc gọi ngay khi kết thúc cuộc gọi!
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                BackgroundCallKeepAliveEngine.shared.resumeAfterCall()
+            }
         }
 
         if sendEndedSignal && !cid.isEmpty && !cid.hasPrefix("sim_") {
@@ -741,7 +798,6 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
     }
 
     func onCallStateChanged(state: String, targetName: String, isVideo: Bool, isGamingMode: Bool) {
-        // Trạng thái cuộc gọi thật do Real-Time Sync Loop điều phối; Rust chỉ quản lý tạm dừng tải video TikTok nền.
         refreshCacheStats()
     }
 
