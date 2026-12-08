@@ -1002,7 +1002,7 @@ pub fn get_engine_telemetry() -> EngineTelemetry {
     }
 
     EngineTelemetry {
-        engine_version: "Rust Core v2.8.0 Official (Real-Time Call + ScreenShare + WAL)".to_string(),
+        engine_version: "Rust Core v2.9.0 Official (Real-Time Call + ScreenShare + WAL)".to_string(),
         db_size_kb,
         total_local_messages: total_msgs,
         cache_file_count: stats.file_count,
@@ -1067,7 +1067,7 @@ mod android_jni {
         env: JniEnv,
         _cls: JClass,
     ) -> JString {
-        to_jstring(env, "Rust Core v2.8.0 Official (Real-Time Call · ScreenShare · WAL)")
+        to_jstring(env, "Rust Core v2.9.0 Official (Real-Time Call · ScreenShare · WAL)")
     }
 
     #[no_mangle]

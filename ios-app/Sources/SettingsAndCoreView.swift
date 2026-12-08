@@ -15,7 +15,7 @@ struct SettingsAndCoreView: View {
     @State private var showCoverPicker = false
     @State private var isUploadingImage = false
     @State private var telemetry = EngineTelemetry(
-        engineVersion: "Rust Core v2.8.0 Official",
+        engineVersion: "Rust Core v2.9.0 Official",
         dbSizeKb: 0,
         totalLocalMessages: 0,
         cacheFileCount: 0,
@@ -41,7 +41,7 @@ struct SettingsAndCoreView: View {
                             .padding(.horizontal, 16)
                     }
 
-                    // 2. Cuộc gọi Thời Gian Thực 16kHz & Nhận cuộc gọi chạy nền (v2.8)
+                    // 2. Cuộc gọi Thời Gian Thực 16kHz & Nhận cuộc gọi chạy nền (v2.9)
                     VStack(alignment: .leading, spacing: 10) {
                         Text("CUỘC GỌI 16KHZ RÕ TO & CHẠY NỀN 24/7")
                             .font(.caption.bold())
@@ -154,9 +154,9 @@ struct SettingsAndCoreView: View {
                     }
                     .padding(.horizontal, 14)
 
-                    // 4. Lõi Rust Core v2.8.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
+                    // 4. Lõi Rust Core v2.9.0 (SQLite WAL · Bộ đệm LRU 50MB · Mã hoá E2E · Ẩn hoàn toàn API Endpoint)
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("LÕI RUST CORE v2.8 OFFICIAL · HIỆU NĂNG & BẢO MẬT")
+                        Text("LÕI RUST CORE v2.9 OFFICIAL · HIỆU NĂNG & BẢO MẬT")
                             .font(.caption.bold())
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 4)

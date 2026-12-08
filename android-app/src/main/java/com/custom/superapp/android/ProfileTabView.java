@@ -107,13 +107,13 @@ public final class ProfileTabView extends ScrollView {
         profileCard.addView(infoPad);
         root.addView(profileCard, UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 14)));
 
-        // Rust Core v2.8.0 & System Diagnostics Card
+        // Rust Core v2.9.0 & System Diagnostics Card
         LinearLayout sysCard = new LinearLayout(ctx);
         sysCard.setOrientation(LinearLayout.VERTICAL);
         sysCard.setBackground(UiKit.rounded(UiKit.SURFACE, 18, ctx));
         sysCard.setPadding(UiKit.dp(ctx, 16), UiKit.dp(ctx, 14), UiKit.dp(ctx, 16), UiKit.dp(ctx, 16));
 
-        sysCard.addView(UiKit.label(ctx, "⚡ Lõi Rust Core v2.8.0 · Thoại 16kHz & Nhận cuộc gọi 24/7", 15, UiKit.TEXT_PRIMARY, true),
+        sysCard.addView(UiKit.label(ctx, "⚡ Lõi Rust Core v2.9.0 · Thoại +22dB HD & Nhận cuộc gọi 24/7", 15, UiKit.TEXT_PRIMARY, true),
                 UiKit.lpMargin(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, UiKit.dp(ctx, 8)));
 
         engineTv = UiKit.label(ctx, "Động cơ: " + RustCoreBridge.getEngineVersion(), 12, UiKit.ORANGE, true);

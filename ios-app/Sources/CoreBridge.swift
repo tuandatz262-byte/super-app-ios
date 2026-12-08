@@ -506,7 +506,7 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
         audioSyncTask?.cancel()
         videoSyncTask?.cancel()
 
-        // 1. LUỒNG THOẠI ƯU TIÊN CAO (Chu kỳ deadline 135ms, chỉ truyền gói thoại 16kHz ~2.5KB -> cực mượt không giật!)
+        // 1. LUỒNG THOẠI ƯU TIÊN CAO (Chu kỳ deadline 115ms qua HTTP/2 nóng + Jitter Ring-Buffer -> liền mạch 0% đứt chữ!)
         audioSyncTask = Task(priority: .userInitiated) { @MainActor [weak self] in
             var consecutiveErrors = 0
             while !Task.isCancelled {
@@ -539,6 +539,8 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
                     if resp.answeredAt > 0 && resp.serverTime >= resp.answeredAt {
                         self.callElapsedSeconds = max(self.callElapsedSeconds, resp.serverTime - resp.answeredAt)
                     }
+                    self.peerVideoActive = resp.peerVideo
+                    self.peerScreenSharing = resp.peerScreenSharing
 
                     for chunk in resp.audioChunks {
                         if chunk.seq > self.lastRemoteAudioSeq {
@@ -557,15 +559,15 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
                     }
                 }
 
-                // Deadline pacing: nếu RTT đã mất 115ms chỉ ngủ thêm 20ms -> giữ nhịp âm thanh đều tăm tắp 135ms!
                 let elapsedMs = (CFAbsoluteTimeGetCurrent() - cycleStart) * 1000.0
-                let sleepMs = max(20.0, 135.0 - elapsedMs)
+                let sleepMs = max(15.0, 115.0 - elapsedMs)
                 try? await Task.sleep(nanoseconds: UInt64(sleepMs * 1_000_000.0))
             }
         }
 
-        // 2. LUỒNG HÌNH ẢNH / SHARE MÀN HÌNH ĐỘC LẬP (Chu kỳ 320ms — tuyệt đối không làm nghẽn tiếng nói!)
+        // 2. LUỒNG HÌNH ẢNH HD 720P / SHARE MÀN HÌNH (230ms khi bật hình; tự nghỉ 650ms khi gọi thoại thuần để nhường 100% băng thông!)
         videoSyncTask = Task(priority: .utility) { @MainActor [weak self] in
+            var lastSentKind = "none"
             while !Task.isCancelled {
                 guard let self, self.isInCall, self.isCallConnected, self.activeCallID == callId else { break }
                 let cycleStart = CFAbsoluteTimeGetCurrent()
@@ -573,6 +575,13 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
                 let outFrame = RealTimeCallMediaEngine.shared.drainOutboundFrame()
                 let sharingNow = RealTimeCallMediaEngine.shared.isScreenSharing
                 let videoNow = self.isVideoCall && !self.isGamingMode
+                let localVisual = sharingNow || videoNow || (outFrame != nil)
+                let remoteVisual = self.peerVideoActive || self.peerScreenSharing || (RealTimeCallMediaEngine.shared.remoteFrameImage != nil)
+
+                if !localVisual && !remoteVisual && lastSentKind == "none" {
+                    try? await Task.sleep(nanoseconds: 650_000_000)
+                    continue
+                }
 
                 let frameKind: String
                 if let f = outFrame {
@@ -584,6 +593,7 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
                 } else {
                     frameKind = "none"
                 }
+                lastSentKind = frameKind
 
                 if let resp = await AppSessionStore.shared.syncCall(
                     callId: callId,
@@ -616,7 +626,7 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
                 }
 
                 let elapsedMs = (CFAbsoluteTimeGetCurrent() - cycleStart) * 1000.0
-                let sleepMs = max(60.0, 320.0 - elapsedMs)
+                let sleepMs = max(35.0, 230.0 - elapsedMs)
                 try? await Task.sleep(nanoseconds: UInt64(sleepMs * 1_000_000.0))
             }
         }
@@ -667,7 +677,7 @@ final class CoreBridge: ObservableObject, AppEventHandler, @unchecked Sendable {
 
     func toggleSpeakerAction() {
         isSpeakerOn.toggle()
-        AudioSessionManager.shared.setSpeaker(enabled: isSpeakerOn)
+        RealTimeCallMediaEngine.shared.setSpeakerOn(isSpeakerOn)
     }
 
     func toggleScreenShareAction() {

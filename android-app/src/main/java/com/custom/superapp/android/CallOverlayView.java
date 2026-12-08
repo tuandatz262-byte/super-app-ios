@@ -39,11 +39,13 @@ import java.io.ByteArrayOutputStream;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
- * Hệ thống Cuộc gọi Thời Gian Thực & Chia Sẻ Màn Hình Android <-> iPhone (v2.8.0 Official):
+ * Hệ thống Cuộc gọi Thời Gian Thực & Chia Sẻ Màn Hình Android <-> iPhone (v2.9.0 Official):
  * - KHÔNG gọi ảo: chỉ chuyển sang Đã kết nối & chạy đồng hồ khi người nhận thực sự bấm Chấp nhận
- * - Thoại Wideband 16kHz + AGC to rõ + Tách luồng thoại 135ms riêng khỏi hình ảnh (hết chập chờn 100%)
+ * - Thoại 16kHz Jitter Ring-Buffer +22dB + Video HD 720p / Share MH 960p mượt sắc nét 100%
  * - Kết nối chặt với CallListenerService 24/7 để nhận cuộc gọi cả khi đóng app / khoá màn hình.
  */
 public final class CallOverlayView extends FrameLayout {
@@ -121,6 +123,12 @@ public final class CallOverlayView extends FrameLayout {
     private volatile Thread videoSyncThread;
     private volatile int lastRemoteAudioSeq = 0;
     private volatile int lastRemoteFrameSeq = 0;
+    private volatile boolean peerVisualActive = false;
+    private final ExecutorService camEncodeExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "SuperApp-CamEnc");
+        t.setDaemon(true);
+        return t;
+    });
 
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
@@ -143,22 +151,22 @@ public final class CallOverlayView extends FrameLayout {
             }
             if (fullDashboard.getVisibility() == View.VISIBLE && cameraTexture.isAvailable()) {
                 try {
-                    Bitmap bmp = cameraTexture.getBitmap(360, 480);
+                    Bitmap bmp = cameraTexture.getBitmap(540, 720);
                     if (bmp != null) {
-                        new Thread(() -> {
+                        camEncodeExec.execute(() -> {
                             try {
-                                ByteArrayOutputStream baos = new ByteArrayOutputStream(16384);
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 46, baos);
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream(36864);
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 68, baos);
                                 mediaEngine.pushCameraJpeg(baos.toByteArray());
                             } catch (Throwable ignored) {
                             } finally {
                                 bmp.recycle();
                             }
-                        }, "SuperApp-CamEnc").start();
+                        });
                     }
                 } catch (Throwable ignored) {}
             }
-            mainHandler.postDelayed(this, 280);
+            mainHandler.postDelayed(this, 220);
         }
     };
 
@@ -749,8 +757,8 @@ public final class CallOverlayView extends FrameLayout {
     private void startConnectedMediaPipelines(String cid) {
         if (audioSyncThread != null) audioSyncThread.interrupt();
         if (videoSyncThread != null) videoSyncThread.interrupt();
+        peerVisualActive = false;
 
-        // 1. LUỒNG THOẠI ƯU TIÊN CAO (Chu kỳ deadline 135ms, chỉ truyền gói thoại 16kHz -> cực mượt & to rõ!)
         audioSyncThread = new Thread(() -> {
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
@@ -790,6 +798,8 @@ public final class CallOverlayView extends FrameLayout {
                         return;
                     }
 
+                    peerVisualActive = res.peerVideo || res.peerScreenSharing;
+
                     if (res.answeredAt > 0 && res.serverTime >= res.answeredAt) {
                         int serverElapsed = (int) (res.serverTime - res.answeredAt);
                         if (serverElapsed > elapsedSec) elapsedSec = serverElapsed;
@@ -799,11 +809,11 @@ public final class CallOverlayView extends FrameLayout {
                         lastRemoteAudioSeq = res.maxAudioSeq;
                     }
                     for (byte[] chunk : res.audioChunks) {
-                        mediaEngine.enqueueRemoteAudio(chunk); // Không chặn luồng mạng!
+                        mediaEngine.enqueueRemoteAudio(chunk);
                     }
                 } else {
                     consecutiveErrors++;
-                    if (consecutiveErrors >= 45) {
+                    if (consecutiveErrors >= 50) {
                         mainHandler.post(() -> {
                             UiKit.toast(getContext(), "Mất kết nối mạng với cuộc gọi.");
                             finishLocalCleanup(false);
@@ -813,7 +823,7 @@ public final class CallOverlayView extends FrameLayout {
                 }
 
                 long elapsed = System.currentTimeMillis() - cycleStart;
-                long sleepMs = Math.max(20L, 135L - elapsed);
+                long sleepMs = Math.max(15L, 115L - elapsed);
                 try {
                     Thread.sleep(sleepMs);
                 } catch (InterruptedException e) {
@@ -824,8 +834,11 @@ public final class CallOverlayView extends FrameLayout {
         audioSyncThread.setDaemon(true);
         audioSyncThread.start();
 
-        // 2. LUỒNG HÌNH ẢNH / SHARE MÀN HÌNH ĐỘC LẬP (Chu kỳ 320ms — tuyệt đối không làm gián đoạn tiếng!)
         videoSyncThread = new Thread(() -> {
+            String lastSentKind = "none";
+            BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+            decodeOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+
             while (isInCall && isCallConnected && cid.equals(activeCallId) && !Thread.currentThread().isInterrupted()) {
                 long cycleStart = System.currentTimeMillis();
 
@@ -833,12 +846,22 @@ public final class CallOverlayView extends FrameLayout {
                 boolean sharing = mediaEngine.isScreenSharing();
                 boolean camOn = isVideo && !isGaming;
 
+                if (!camOn && !sharing && !peerVisualActive && !hasRemoteVisual && framePkt == null && "none".equals(lastSentKind)) {
+                    try {
+                        Thread.sleep(650L);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    continue;
+                }
+
                 String frameKind = framePkt != null
                         ? framePkt.kind
                         : (sharing ? "screen" : (camOn ? "camera" : "none"));
                 String frameB64 = (framePkt != null && framePkt.jpeg != null && framePkt.jpeg.length > 0)
                         ? Base64.encodeToString(framePkt.jpeg, Base64.NO_WRAP)
                         : null;
+                lastSentKind = frameKind;
 
                 Models.CallSyncResult res = api.syncCallSync(
                         cid,
@@ -857,13 +880,14 @@ public final class CallOverlayView extends FrameLayout {
                     if ("ended".equals(res.status) || "declined".equals(res.status) || "missed".equals(res.status)) {
                         return;
                     }
+                    peerVisualActive = res.peerVideo || res.peerScreenSharing;
 
                     if (res.frameSeq > lastRemoteFrameSeq) {
                         lastRemoteFrameSeq = res.frameSeq;
                         if ("none".equals(res.frameKind) || res.frameJpeg == null || res.frameJpeg.length == 0) {
                             mainHandler.post(() -> applyRemoteFrame(null, "none"));
                         } else {
-                            Bitmap bmp = BitmapFactory.decodeByteArray(res.frameJpeg, 0, res.frameJpeg.length);
+                            Bitmap bmp = BitmapFactory.decodeByteArray(res.frameJpeg, 0, res.frameJpeg.length, decodeOpts);
                             final String rk = res.frameKind;
                             if (bmp != null) {
                                 mainHandler.post(() -> applyRemoteFrame(bmp, rk));
@@ -875,7 +899,7 @@ public final class CallOverlayView extends FrameLayout {
                 }
 
                 long elapsed = System.currentTimeMillis() - cycleStart;
-                long sleepMs = Math.max(60L, 320L - elapsed);
+                long sleepMs = Math.max(35L, 230L - elapsed);
                 try {
                     Thread.sleep(sleepMs);
                 } catch (InterruptedException e) {
@@ -901,6 +925,9 @@ public final class CallOverlayView extends FrameLayout {
                     ? ImageView.ScaleType.FIT_CENTER
                     : ImageView.ScaleType.CENTER_CROP);
             remoteStreamView.setImageBitmap(bmp);
+            if (remoteStreamView.getDrawable() != null) {
+                remoteStreamView.getDrawable().setFilterBitmap(true);
+            }
             remoteStreamView.setVisibility(View.VISIBLE);
         }
         syncCameraVisibility();
@@ -1183,6 +1210,12 @@ public final class CallOverlayView extends FrameLayout {
                 am.setMode(AudioManager.MODE_IN_COMMUNICATION);
                 am.setSpeakerphoneOn(isSpeakerOn);
                 am.setMicrophoneMute(false);
+                int maxVol = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
+                int curVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
+                int targetVol = Math.max(1, (int) Math.ceil(maxVol * 0.85));
+                if (curVol < targetVol) {
+                    am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVol, 0);
+                }
             } else {
                 am.setSpeakerphoneOn(false);
                 am.setMicrophoneMute(false);

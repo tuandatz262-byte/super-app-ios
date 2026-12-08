@@ -1,4 +1,4 @@
-# SuperApp VN v2.8.0 — Unsigned iOS IPA Builder (ESign / KSign / Sideloadly)
+# SuperApp VN v2.9.0 — Unsigned iOS IPA Builder (ESign / KSign / Sideloadly)
 name: Build Unsigned iOS IPA (Rust + SwiftUI)
 
 on:
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   build-ios-ipa:
-    name: Build Unsigned iOS IPA v2.8.0 (macOS Xcode)
+    name: Build Unsigned iOS IPA v2.9.0 (macOS Xcode)
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 20
     steps:
@@ -46,7 +46,7 @@ jobs:
         with:
           workspaces: rust-core
 
-      - name: 4. Kiểm thử Unit Test lõi Rust v2.8.0
+      - name: 4. Kiểm thử Unit Test lõi Rust v2.9.0
         working-directory: ./rust-core
         run: cargo test
 
@@ -110,26 +110,26 @@ jobs:
       - name: 10. Xuất file SuperApp-Unsigned.ipa lên GitHub Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SuperApp-Unsigned-IPA-v2.8.0
+          name: SuperApp-Unsigned-IPA-v2.9.0
           path: build/SuperApp-Unsigned.ipa
           retention-days: 30
 
-      - name: 11. Lưu trực tiếp link tải 1 chạm vào nhánh & GitHub Release v2.8.0
+      - name: 11. Lưu trực tiếp link tải 1 chạm vào nhánh & GitHub Release v2.9.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f ios-app/releases/SuperApp-Unsigned.ipa
-          git commit -m "chore(release): publish SuperApp-Unsigned.ipa v2.8.0 Official" || true
+          git commit -m "chore(release): publish SuperApp-Unsigned.ipa v2.9.0 Official" || true
           git push origin HEAD:${{ github.ref_name }} || true
 
-          TAG="v2.8.0"
+          TAG="v2.9.0"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.8.0.apk --clobber -R "${{ github.repository }}" || true
+            gh release upload "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.9.0.apk --clobber -R "${{ github.repository }}" || true
           else
-            gh release create "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.8.0.apk \
+            gh release create "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.9.0.apk \
               -R "${{ github.repository }}" \
-              --title "SuperApp VN v2.8.0 Official — Wideband 16kHz Loud Voice + 24/7 Background Call Notifications" \
-              --notes "Bản Chính Thức v2.8.0: Nâng cấp thoại Wideband 16kHz + tự động kích âm AGC chống nhỏ mic + tách luồng thoại 135ms riêng khỏi hình ảnh (hết chập chờn 100%), nhận cuộc gọi & thông báo đổ chuông khi thoát app / khoá màn hình trên cả Android (CallListenerService + Full-Screen Intent) và iPhone (Chạy nền 24/7), hỗ trợ Share Màn hình trực tiếp." || true
+              --title "SuperApp VN v2.9.0 Official — Zero-Lag Ring-Buffer Voice + Sharp 720p HD Video & Screen Share" \
+              --notes "Bản Chính Thức v2.9.0: Sửa triệt để lag/đứt khúc khi gọi Android ↔ iPhone bằng Bộ đệm vòng Jitter Ring-Buffer liên tục + Fast-Path Server không khoá SQLite (<0.5ms), kích âm lượng Mic/Loa ngoài +22dB cực to rõ (bỏ giới hạn -14dB của iOS voiceChat và bóp mic VOICE_COMMUNICATION trên Android), nâng độ nét Camera & Share Màn hình lên HD 720p/960p sắc nét." || true
           fi

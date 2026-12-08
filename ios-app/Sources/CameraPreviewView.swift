@@ -56,7 +56,11 @@ struct CameraPreviewView: UIViewRepresentable {
             queue.async { [weak self] in
                 guard let self else { return }
                 self.session.beginConfiguration()
-                self.session.sessionPreset = .medium
+                if self.session.canSetSessionPreset(.hd1280x720) {
+                    self.session.sessionPreset = .hd1280x720
+                } else {
+                    self.session.sessionPreset = .high
+                }
                 self.attachCamera(front: front)
 
                 self.videoOutput.videoSettings = [
@@ -118,7 +122,7 @@ struct CameraPreviewView: UIViewRepresentable {
         ) {
             guard let callback = onFrameCaptured else { return }
             let now = CFAbsoluteTimeGetCurrent()
-            guard now - lastFrameTime >= 0.26 else { return }
+            guard now - lastFrameTime >= 0.22 else { return }
             lastFrameTime = now
 
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
@@ -126,7 +130,7 @@ struct CameraPreviewView: UIViewRepresentable {
             let extent = ciImage.extent
             guard extent.width > 0 && extent.height > 0 else { return }
 
-            let maxDim: CGFloat = 420.0
+            let maxDim: CGFloat = 720.0
             let scale = min(1.0, maxDim / max(extent.width, extent.height))
             let scaled = scale < 1.0
                 ? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -134,7 +138,7 @@ struct CameraPreviewView: UIViewRepresentable {
 
             guard let cgImg = ciContext.createCGImage(scaled, from: scaled.extent) else { return }
             let uiImg = UIImage(cgImage: cgImg)
-            if let jpeg = uiImg.jpegData(compressionQuality: 0.45) {
+            if let jpeg = uiImg.jpegData(compressionQuality: 0.68) {
                 callback(jpeg)
             }
         }

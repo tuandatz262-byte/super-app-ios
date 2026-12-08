@@ -16,7 +16,7 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
-import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.LoudnessEnhancer;
 import android.media.audiofx.NoiseSuppressor;
 import android.media.projection.MediaProjection;
 import android.os.Handler;
@@ -26,18 +26,12 @@ import android.os.Process;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.TimeUnit;
 
-/**
- * Động cơ truyền thông Thời Gian Thực cho Android (v2.8.0 Official — Wideband 16kHz Studio Voice):
- * - Thu & phát thoại 2 chiều chuẩn ITU-T G.711 μ-law 16kHz Wideband (khớp 100% với iPhone RealTimeCallMediaEngine.swift)
- * - Tự động khuếch đại Micro AGC (phần cứng + phần mềm tanh) chống nhỏ tiếng, lọc vọng AEC + lọc ồn NS
- * - Luồng phát AudioTrack tách riêng qua hàng đợi không chặn mạng -> hết hoàn toàn chập chờn / rớt tiếng!
- * - Chia sẻ toàn màn hình Android bằng MediaProjection + VirtualDisplay + ImageReader.
- */
 public final class CallMediaEngine {
     public static final int VOICE_SAMPLE_RATE = 16000;
+    private static final int BUFFER_CAP = 64000;
+    private static final int PREBUF_LEN = 2880;
+    private static final int MAX_DELAY_LEN = 16800;
 
     public static final class FramePacket {
         public final String kind;
@@ -51,18 +45,25 @@ public final class CallMediaEngine {
 
     private final Object mediaLock = new Object();
     private final ByteArrayOutputStream outboundAudio = new ByteArrayOutputStream(8192);
-    private final ArrayBlockingQueue<short[]> playbackQueue = new ArrayBlockingQueue<>(16);
     private FramePacket latestOutboundFrame = null;
+
+    private final Object pcmLock = new Object();
+    private final short[] pcmCircle = new short[BUFFER_CAP];
+    private int readIdx = 0;
+    private int writeIdx = 0;
+    private int storedCount = 0;
+    private boolean bufferReady = false;
+    private short prevSample = 0;
 
     private volatile boolean audioRunning = false;
     private volatile boolean micMuted = false;
     private volatile boolean screenSharing = false;
-    private float agcGain = 4.2f;
+    private float agcGain = 6.0f;
 
     private AudioRecord audioRecord;
     private AcousticEchoCanceler echoCanceler;
     private NoiseSuppressor noiseSuppressor;
-    private AutomaticGainControl hwAgc;
+    private LoudnessEnhancer loudnessEnhancer;
     private AudioTrack audioTrack;
     private Thread captureThread;
     private Thread playbackThread;
@@ -126,20 +127,75 @@ public final class CallMediaEngine {
         return screenSharing;
     }
 
+    private static double clampSoft(double x) {
+        double ax = Math.abs(x);
+        if (ax <= 0.65) return x;
+        double sign = x >= 0.0 ? 1.0 : -1.0;
+        return sign * (0.65 + 0.34 * Math.tanh((ax - 0.65) * 2.2));
+    }
+
+    private void readPcmFrame(short[] dst) {
+        synchronized (pcmLock) {
+            if (!bufferReady) {
+                if (storedCount >= PREBUF_LEN) {
+                    bufferReady = true;
+                } else {
+                    for (int i = 0; i < dst.length; i++) {
+                        prevSample = (short) (prevSample * 0.92f);
+                        dst[i] = prevSample;
+                    }
+                    return;
+                }
+            }
+            for (int i = 0; i < dst.length; i++) {
+                if (storedCount > 0) {
+                    short s = pcmCircle[readIdx];
+                    readIdx = (readIdx + 1) % BUFFER_CAP;
+                    storedCount--;
+                    prevSample = s;
+                    dst[i] = s;
+                } else {
+                    bufferReady = false;
+                    prevSample = (short) (prevSample * 0.94f);
+                    dst[i] = prevSample;
+                }
+            }
+        }
+    }
+
     public void startAudio(Context ctx, boolean speakerOn) {
         stopAudio();
         audioRunning = true;
-        agcGain = 4.2f;
-        playbackQueue.clear();
+        agcGain = 6.0f;
+        synchronized (pcmLock) {
+            readIdx = 0;
+            writeIdx = 0;
+            storedCount = 0;
+            bufferReady = false;
+            prevSample = 0;
+        }
 
-        // 1. Khởi tạo loa phát thoại Wideband 16kHz + luồng phát độc lập không bao giờ chặn mạng!
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                am.setSpeakerphoneOn(speakerOn);
+                int maxVol = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
+                int curVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
+                int targetVol = Math.max(1, (int) Math.ceil(maxVol * 0.85));
+                if (curVol < targetVol) {
+                    am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVol, 0);
+                }
+            }
+        } catch (Throwable ignored) {}
+
         try {
             int minOut = AudioTrack.getMinBufferSize(
                     VOICE_SAMPLE_RATE,
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
             );
-            int trackBuf = Math.max(minOut * 2, 8192);
+            int trackBuf = Math.max(minOut * 2, 9600);
             audioTrack = new AudioTrack.Builder()
                     .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -154,40 +210,38 @@ public final class CallMediaEngine {
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build();
             audioTrack.setVolume(AudioTrack.getMaxVolume());
-            audioTrack.play();
-
-            // Khẳng định lại cổng loa ngoài sau khi AudioTrack chạy để đảm bảo tiếng phát to rõ!
             try {
-                AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-                if (am != null) {
-                    am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                    am.setSpeakerphoneOn(speakerOn);
-                }
-            } catch (Throwable ignored) {}
+                loudnessEnhancer = new LoudnessEnhancer(audioTrack.getAudioSessionId());
+                loudnessEnhancer.setTargetGain(900);
+                loudnessEnhancer.setEnabled(true);
+            } catch (Throwable ignored) {
+                loudnessEnhancer = null;
+            }
+            audioTrack.play();
 
             final AudioTrack track = audioTrack;
             playbackThread = new Thread(() -> {
                 try {
                     Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
                 } catch (Throwable ignored) {}
+                short[] frame = new short[320];
                 while (audioRunning) {
                     try {
-                        short[] pcm = playbackQueue.poll(120, TimeUnit.MILLISECONDS);
-                        if (pcm != null && pcm.length > 0 && audioRunning) {
-                            track.write(pcm, 0, pcm.length);
+                        readPcmFrame(frame);
+                        if (audioRunning) {
+                            track.write(frame, 0, frame.length);
                         }
-                    } catch (InterruptedException e) {
+                    } catch (Throwable ignored) {
                         break;
-                    } catch (Throwable ignored) {}
+                    }
                 }
-            }, "SuperApp-VoicePlayback");
+            }, "SuperApp-VoiceOut");
             playbackThread.setDaemon(true);
             playbackThread.start();
         } catch (Throwable ignored) {
             audioTrack = null;
         }
 
-        // 2. Khởi tạo Micro thu âm thoại 16kHz có Hardware AEC + NS + AGC + Software Adaptive AGC!
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return;
         }
@@ -197,14 +251,24 @@ public final class CallMediaEngine {
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
             );
-            int recBuf = Math.max(minIn * 2, 8192);
+            int recBuf = Math.max(minIn * 2, 9600);
             audioRecord = new AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MediaRecorder.AudioSource.MIC,
                     VOICE_SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
                     recBuf
             );
+            if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+                audioRecord.release();
+                audioRecord = new AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        VOICE_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        recBuf
+                );
+            }
             if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
                 audioRecord.release();
                 audioRecord = null;
@@ -223,12 +287,6 @@ public final class CallMediaEngine {
                     if (noiseSuppressor != null) noiseSuppressor.setEnabled(true);
                 }
             } catch (Throwable ignored) {}
-            try {
-                if (AutomaticGainControl.isAvailable()) {
-                    hwAgc = AutomaticGainControl.create(sid);
-                    if (hwAgc != null) hwAgc.setEnabled(true);
-                }
-            } catch (Throwable ignored) {}
 
             audioRecord.startRecording();
             final AudioRecord rec = audioRecord;
@@ -236,7 +294,7 @@ public final class CallMediaEngine {
                 try {
                     Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
                 } catch (Throwable ignored) {}
-                short[] pcm = new short[640]; // 40ms @ 16kHz
+                short[] pcm = new short[640];
                 byte[] encoded = new byte[640];
                 while (audioRunning) {
                     int n;
@@ -247,24 +305,23 @@ public final class CallMediaEngine {
                     }
                     if (n <= 0 || micMuted) continue;
 
-                    // Tính RMS của khung 40ms để điều khiển bộ khuếch đại tự động AGC (giọng to rõ, không bị nhỏ!)
                     double sumSq = 0.0;
                     for (int i = 0; i < n; i++) {
                         double f = pcm[i] / 32768.0;
                         sumSq += f * f;
                     }
                     float rms = (float) Math.sqrt(sumSq / n);
-                    if (rms > 0.0045f) {
-                        float desired = Math.min(8.5f, Math.max(2.4f, 0.28f / rms));
-                        float alpha = (desired < agcGain) ? 0.28f : 0.07f;
+                    if (rms > 0.0020f) {
+                        float desired = Math.min(15.0f, Math.max(3.5f, 0.44f / rms));
+                        float alpha = (desired < agcGain) ? 0.30f : 0.10f;
                         agcGain = agcGain + (desired - agcGain) * alpha;
                     } else {
-                        agcGain = agcGain + (2.5f - agcGain) * 0.04f;
+                        agcGain = agcGain + (4.0f - agcGain) * 0.05f;
                     }
 
                     final float g = agcGain;
                     for (int i = 0; i < n; i++) {
-                        double boosted = Math.tanh((pcm[i] / 32768.0) * g);
+                        double boosted = clampSoft((pcm[i] / 32768.0) * g);
                         int scaled = (int) Math.round(boosted * 32767.0);
                         if (scaled > 32767) scaled = 32767;
                         if (scaled < -32768) scaled = -32768;
@@ -273,15 +330,14 @@ public final class CallMediaEngine {
 
                     synchronized (mediaLock) {
                         outboundAudio.write(encoded, 0, n);
-                        // Nếu quá 1.5s (24KB @ 16kHz) chỉ cắt bỏ phần cũ đầu hàng, KHÔNG xoá trắng bộ đệm!
-                        if (outboundAudio.size() > 24000) {
+                        if (outboundAudio.size() > 32000) {
                             byte[] all = outboundAudio.toByteArray();
                             outboundAudio.reset();
-                            outboundAudio.write(all, all.length - 16000, 16000);
+                            outboundAudio.write(all, all.length - 24000, 24000);
                         }
                     }
                 }
-            }, "SuperApp-VoiceCapture");
+            }, "SuperApp-VoiceIn");
             captureThread.setDaemon(true);
             captureThread.start();
         } catch (Throwable ignored) {
@@ -298,40 +354,53 @@ public final class CallMediaEngine {
         }
     }
 
-    /**
-     * Giải mã gói âm thanh μ-law 16kHz từ đầu dây bên kia, khuếch đại mềm 1.75x + mượt mép 4ms
-     * và đẩy không chặn vào hàng đợi phát liên tục!
-     */
     public void enqueueRemoteAudio(byte[] ulawData) {
         if (!audioRunning || audioTrack == null || ulawData == null || ulawData.length == 0) return;
         int len = ulawData.length;
-        short[] pcm = new short[len];
-        int fadeLen = Math.min(64, len / 4); // 4ms mượt ở 16kHz
+        double[] decoded = new double[len];
+        double sumSq = 0.0;
         for (int i = 0; i < len; i++) {
-            short raw = muLawToLinear(ulawData[i]);
-            double boosted = Math.tanh((raw / 32768.0) * 1.75);
-            if (fadeLen > 0) {
-                if (i < fadeLen) {
-                    boosted *= (double) i / fadeLen;
-                } else if (i >= len - fadeLen) {
-                    boosted *= (double) (len - 1 - i) / fadeLen;
-                }
-            }
+            double v = muLawToLinear(ulawData[i]) / 32768.0;
+            decoded[i] = v;
+            sumSq += v * v;
+        }
+        double rms = Math.sqrt(sumSq / len);
+        double rxGain = (rms > 0.003) ? Math.min(4.2, Math.max(2.2, 0.46 / rms)) : 2.4;
+
+        short[] pcm = new short[len];
+        for (int i = 0; i < len; i++) {
+            double boosted = clampSoft(decoded[i] * rxGain);
             int s = (int) Math.round(boosted * 32767.0);
             if (s > 32767) s = 32767;
             if (s < -32768) s = -32768;
             pcm[i] = (short) s;
         }
-        // Nếu hàng đợi quá 6 gói (~800ms) -> bỏ gói cũ nhất để tiếng luôn bám sát thời gian thực!
-        while (playbackQueue.size() >= 6) {
-            playbackQueue.poll();
+
+        synchronized (pcmLock) {
+            for (int i = 0; i < len; i++) {
+                if (storedCount >= BUFFER_CAP) {
+                    readIdx = (readIdx + 1) % BUFFER_CAP;
+                    storedCount--;
+                }
+                pcmCircle[writeIdx] = pcm[i];
+                writeIdx = (writeIdx + 1) % BUFFER_CAP;
+                storedCount++;
+            }
+            if (storedCount > MAX_DELAY_LEN) {
+                int trim = storedCount - (PREBUF_LEN * 3);
+                if (trim > 0) {
+                    readIdx = (readIdx + trim) % BUFFER_CAP;
+                    storedCount -= trim;
+                }
+            }
+            if (storedCount >= PREBUF_LEN) {
+                bufferReady = true;
+            }
         }
-        playbackQueue.offer(pcm);
     }
 
     public void stopAudio() {
         audioRunning = false;
-        playbackQueue.clear();
         if (captureThread != null) {
             captureThread.interrupt();
             captureThread = null;
@@ -353,9 +422,9 @@ public final class CallMediaEngine {
             }
         } catch (Throwable ignored) {}
         try {
-            if (hwAgc != null) {
-                hwAgc.release();
-                hwAgc = null;
+            if (loudnessEnhancer != null) {
+                loudnessEnhancer.release();
+                loudnessEnhancer = null;
             }
         } catch (Throwable ignored) {}
         try {
@@ -377,6 +446,13 @@ public final class CallMediaEngine {
             }
         } catch (Throwable ignored) {
             audioTrack = null;
+        }
+        synchronized (pcmLock) {
+            readIdx = 0;
+            writeIdx = 0;
+            storedCount = 0;
+            bufferReady = false;
+            prevSample = 0;
         }
         synchronized (mediaLock) {
             outboundAudio.reset();
@@ -413,10 +489,10 @@ public final class CallMediaEngine {
         if (projection == null) return false;
 
         try {
-            int maxDim = 540;
+            int maxDim = 960;
             float scale = Math.min(1.0f, (float) maxDim / Math.max(displayWidth, displayHeight));
-            int capW = Math.max(180, (Math.round(displayWidth * scale) / 2) * 2);
-            int capH = Math.max(180, (Math.round(displayHeight * scale) / 2) * 2);
+            int capW = Math.max(240, (Math.round(displayWidth * scale) / 2) * 2);
+            int capH = Math.max(240, (Math.round(displayHeight * scale) / 2) * 2);
 
             screenThread = new HandlerThread("SuperApp-ScreenShare");
             screenThread.start();
@@ -445,7 +521,7 @@ public final class CallMediaEngine {
                     img = reader.acquireLatestImage();
                     if (img == null || !screenSharing) return;
                     long now = System.currentTimeMillis();
-                    if (now - lastScreenCaptureMs < 240L) return;
+                    if (now - lastScreenCaptureMs < 220L) return;
                     lastScreenCaptureMs = now;
 
                     Image.Plane plane = img.getPlanes()[0];
@@ -462,8 +538,8 @@ public final class CallMediaEngine {
                             ? Bitmap.createBitmap(raw, 0, 0, capW, capH)
                             : raw;
 
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream(24576);
-                    clean.compress(Bitmap.CompressFormat.JPEG, 52, baos);
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream(49152);
+                    clean.compress(Bitmap.CompressFormat.JPEG, 72, baos);
                     byte[] jpeg = baos.toByteArray();
 
                     if (clean != raw) clean.recycle();

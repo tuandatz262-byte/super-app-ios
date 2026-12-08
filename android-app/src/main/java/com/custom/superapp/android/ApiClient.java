@@ -101,7 +101,7 @@ public final class ApiClient {
             g.email = "";
             g.username = "android_guest";
             g.displayName = "Khách Local-First";
-            g.bio = "Chế độ Local-First SQLite WAL · Rust Core v2.8 Official";
+            g.bio = "Chế độ Local-First SQLite WAL · Rust Core v2.9 Official";
             g.statusText = "Đang trải nghiệm";
             g.groupsCount = 3;
             this.currentUser = g;
@@ -115,7 +115,7 @@ public final class ApiClient {
         prefs.edit().remove("auth_token").remove("cached_user").apply();
     }
 
-    // ==================== LOW-LEVEL HTTP (ENDPOINT ẨN TRONG RUST CORE) ====================
+    // ==================== LOW-LEVEL HTTP (ENDPOINT ẨN TRONG RUST CORE + KEEP-ALIVE POOL) ====================
 
     private JSONObject requestSync(String method, String route, Map<String, String> query, JSONObject body, boolean auth) throws Exception {
         return requestSync(method, route, query, body, auth, 20000);
@@ -134,9 +134,11 @@ public final class ApiClient {
         }
         HttpURLConnection conn = (HttpURLConnection) new URL(sb.toString()).openConnection();
         conn.setRequestMethod(method);
-        conn.setConnectTimeout(Math.min(15000, timeoutMs));
+        conn.setUseCaches(false);
+        conn.setConnectTimeout(Math.min(8000, timeoutMs));
         conn.setReadTimeout(timeoutMs);
         conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Connection", "keep-alive");
         if (auth && !authToken.isEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer " + authToken);
         }
@@ -144,6 +146,7 @@ public final class ApiClient {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(payload.length);
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(payload);
             }
@@ -151,7 +154,6 @@ public final class ApiClient {
         int code = conn.getResponseCode();
         InputStream stream = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
         String raw = readStream(stream);
-        conn.disconnect();
 
         JSONObject json = null;
         try {
@@ -715,7 +717,7 @@ public final class ApiClient {
             if (frameB64 != null && !frameB64.isEmpty()) {
                 b.put("frame_jpeg_b64", frameB64);
             }
-            JSONObject j = requestSync("POST", "/calls/sync", null, b, true, 5000);
+            JSONObject j = requestSync("POST", "/calls/sync", null, b, true, 4500);
             return Models.CallSyncResult.fromJson(j);
         } catch (Exception ignored) {
             return null;

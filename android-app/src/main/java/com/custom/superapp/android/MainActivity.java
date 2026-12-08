@@ -29,8 +29,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Màn hình chính SuperApp VN Android v2.8.0 Official — Thoại Wideband 16kHz rõ to,
- * Dịch vụ nhận cuộc gọi 24/7 khi đóng app / khoá màn hình, Chia sẻ toàn màn hình & TikTok VN.
+ * Màn hình chính SuperApp VN Android v2.9.0 Official — Thoại Jitter Ring-Buffer +22dB to rõ,
+ * Video HD 720p & Share màn hình 960p sắc nét, Nhận cuộc gọi 24/7 khi đóng app & TikTok VN.
  */
 public final class MainActivity extends Activity {
     private static final int REQ_PICK_IMAGE = 1001;

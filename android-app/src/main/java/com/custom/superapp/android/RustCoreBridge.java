@@ -50,7 +50,7 @@ public final class RustCoreBridge {
                 return nativeGetEngineVersion();
             } catch (Throwable ignored) {}
         }
-        return "Rust Core v2.8.0 Official (Wideband 16kHz + Background Call + WAL)";
+        return "Rust Core v2.9.0 Official (Zero-Lag Jitter Buffer + HD 720p + WAL)";
     }
 
     /**

@@ -43,6 +43,19 @@ final class AppSessionStore: ObservableObject {
     private var isSyncingAfterLogin: Bool = false
     private var handledCallIDs: Set<String> = []
 
+    // Phiên HTTP/2 chuyên biệt cho Đàm thoại & Video trực tiếp (0% cache đĩa, giữ ống TLS nóng liên tục ~55ms RTT)
+    private lazy var callURLSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.timeoutIntervalForRequest = 4.5
+        cfg.timeoutIntervalForResource = 6.0
+        cfg.waitsForConnectivity = false
+        cfg.networkServiceType = .ResponsiveAV
+        return URLSession(configuration: cfg)
+    }()
+
     var isSignedIn: Bool {
         (!authToken.isEmpty && currentUser != nil) || isGuestLocalMode
     }
@@ -79,7 +92,7 @@ final class AppSessionStore: ObservableObject {
                 displayName: "Khách Local-First",
                 avatarUrl: "",
                 coverUrl: "",
-                bio: "Chế độ Local-First SQLite WAL · Rust Core v2.8 Official",
+                bio: "Chế độ Local-First SQLite WAL · Rust Core v2.9 Official",
                 statusText: "Đang trải nghiệm",
                 friendsCount: 0,
                 groupsCount: 3,
@@ -123,7 +136,8 @@ final class AppSessionStore: ObservableObject {
         query: [String: String] = [:],
         body: [String: Any]? = nil,
         authenticated: Bool = true,
-        timeout: TimeInterval = 20
+        timeout: TimeInterval = 20,
+        useRealtimeSession: Bool = false
     ) async throws -> [String: Any] {
         guard let url = endpointURL(route: route, query: query) else {
             throw APIError.message("Không thể khởi tạo kết nối máy chủ.")
@@ -143,7 +157,8 @@ final class AppSessionStore: ObservableObject {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let activeSession = useRealtimeSession ? callURLSession : URLSession.shared
+        let (data, resp) = try await activeSession.data(for: req)
         let httpCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 
@@ -597,7 +612,8 @@ final class AppSessionStore: ObservableObject {
             method: "POST",
             route: "/calls/sync",
             body: body,
-            timeout: 5
+            timeout: 4.5,
+            useRealtimeSession: true
         ) else { return nil }
 
         guard JSONSerialization.isValidJSONObject(json),

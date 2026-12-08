@@ -371,11 +371,15 @@ private struct CallDashboardSheet: View {
                 if media.remoteFrameKind == "screen" {
                     Image(uiImage: remoteImg)
                         .resizable()
+                        .interpolation(.high)
+                        .antialiased(true)
                         .scaledToFit()
                         .ignoresSafeArea()
                 } else {
                     Image(uiImage: remoteImg)
                         .resizable()
+                        .interpolation(.high)
+                        .antialiased(true)
                         .scaledToFill()
                         .ignoresSafeArea()
                 }
