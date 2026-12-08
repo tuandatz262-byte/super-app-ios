@@ -52,7 +52,7 @@ final class AppSessionStore: ObservableObject {
         cfg.timeoutIntervalForRequest = 4.5
         cfg.timeoutIntervalForResource = 6.0
         cfg.waitsForConnectivity = false
-        cfg.networkServiceType = .ResponsiveAV
+        cfg.networkServiceType = .responsiveData
         return URLSession(configuration: cfg)
     }()
 
