@@ -319,7 +319,7 @@ struct AdminCenterView: View {
                             } label: {
                                 Text("Từ Chối")
                                     .font(.caption.weight(.bold))
-                                    .frame(width: 96, minHeight: 40)
+                                    .frame(width: 96, height: 40)
                                     .background(NexusTheme.accent.opacity(0.22))
                                     .foregroundStyle(NexusTheme.accent)
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
