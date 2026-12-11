@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>vi</string>
     <key>CFBundleDisplayName</key>
-    <string>SuperApp</string>
+    <string>NexusBlx</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.9.0</string>
+    <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>11</string>
+    <string>1</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UIApplicationSceneManifest</key>
@@ -38,18 +38,12 @@
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
-    <key>NSCameraUsageDescription</key>
-    <string>SuperApp cần Camera để gọi Video Call HD trực tiếp, chụp ảnh đại diện và đăng khoảnh khắc.</string>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>SuperApp cần Micro để gọi thoại CallKit HD và bật Gaming Voice Mode không gián đoạn.</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>SuperApp cần quyền Thư viện ảnh để đổi ảnh đại diện, ảnh bìa, gửi ảnh trong nhóm chat và đăng bài.</string>
-    <key>NSPhotoLibraryAddUsageDescription</key>
-    <string>SuperApp cần quyền lưu ảnh/video về Thư viện ảnh trên iPhone của bạn.</string>
-    <key>NSContactsUsageDescription</key>
-    <string>SuperApp dùng Danh bạ để gợi ý tìm nhanh bạn bè và kết nối cuộc gọi CallKit.</string>
-    <key>NSLocalNetworkUsageDescription</key>
-    <string>SuperApp dùng mạng cục bộ để tối ưu độ trễ kết nối thoại Gaming Voice và Video Call.</string>
+    <string>NexusBlx cần quyền Thư viện ảnh để Chủ Shop tải ảnh Bằng chứng hoàn thành đơn hàng gửi cho khách.</string>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>site.nexusaivn.nexusblx.orderpoll</string>
+    </array>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>
@@ -59,6 +53,7 @@
     <array>
         <string>audio</string>
         <string>fetch</string>
+        <string>processing</string>
         <string>remote-notification</string>
     </array>
 </dict>

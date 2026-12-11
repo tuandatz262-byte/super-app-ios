@@ -1,11 +1,11 @@
-# SuperApp VN v2.9.0 — Unsigned iOS IPA Builder (ESign / KSign / Sideloadly)
+# NexusBlx iOS v1.0.0 — Fast Pure-SwiftUI Unsigned IPA Builder (ESign / KSign / TrollStore / Sideloadly)
 name: Build Unsigned iOS IPA (Rust + SwiftUI)
 
 on:
   workflow_dispatch:
     inputs:
       macos_runner:
-        description: "Máy chủ macOS build IPA (macos-15 Apple Silicon M1 siêu nhanh ~3 phút)"
+        description: "macOS Xcode runner"
         required: false
         default: "macos-15"
         type: choice
@@ -16,16 +16,15 @@ on:
 permissions:
   contents: write
 
-# Chỉ cho phép tối đa 1 tiến trình macOS chạy cùng lúc để bảo vệ tài khoản GitHub
 concurrency:
-  group: build-ios-ipa-${{ github.ref }}
+  group: build-nexusblx-ipa-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-ios-ipa:
-    name: Build Unsigned iOS IPA v2.9.0 (macOS Xcode)
+    name: Build NexusBlx iOS IPA v1.0.0 (macOS Xcode)
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: 1. Checkout mã nguồn
         uses: actions/checkout@v4
@@ -36,100 +35,59 @@ jobs:
             HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           fi
 
-      - name: 3. Cài đặt Rust Toolchain & Target iPhone (aarch64-apple-ios)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-
-      - name: 3b. Bộ nhớ đệm Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust-core
-
-      - name: 4. Kiểm thử Unit Test lõi Rust v2.9.0
-        working-directory: ./rust-core
-        run: cargo test
-
-      - name: 5. Biên dịch lõi Rust tối ưu cho iPhone thật (arm64)
-        working-directory: ./rust-core
-        run: cargo build --release --lib --target aarch64-apple-ios
-
-      - name: 6. Sinh mã cầu nối UniFFI (Swift & C Modulemap)
-        working-directory: ./rust-core
-        run: |
-          rm -rf ../ios-app/Generated target/ios-headers
-          mkdir -p ../ios-app/Generated target/ios-headers
-          cargo run --bin uniffi-bindgen -- generate src/core.udl \
-            --language swift \
-            --out-dir ../ios-app/Generated
-
-          cp ../ios-app/Generated/super_app_coreFFI.h target/ios-headers/
-          cp ../ios-app/Generated/super_app_coreFFI.modulemap target/ios-headers/module.modulemap
-          rm -f ../ios-app/Generated/super_app_coreFFI.h ../ios-app/Generated/super_app_coreFFI.modulemap
-          ls -la ../ios-app/Generated target/ios-headers
-
-      - name: 7. Đóng gói thư viện Rust thành XCFramework
-        run: |
-          rm -rf ios-app/Frameworks/super_app_core.xcframework
-          mkdir -p ios-app/Frameworks
-          xcodebuild -create-xcframework \
-            -library rust-core/target/aarch64-apple-ios/release/libsuper_app_core.a \
-            -headers rust-core/target/ios-headers \
-            -output ios-app/Frameworks/super_app_core.xcframework
-
-      - name: 8. Sinh dự án Xcode & Build .xcarchive (Unsigned cho ESign / KSign / Sideloadly)
+      - name: 3. Sinh dự án Xcode & Build NexusBlx.xcarchive (Unsigned arm64)
         working-directory: ./ios-app
         run: |
           set -o pipefail
           xcodegen generate
           if ! xcodebuild archive \
-            -project SuperApp.xcodeproj \
-            -scheme SuperApp \
+            -project NexusBlx.xcodeproj \
+            -scheme NexusBlx \
             -configuration Release \
             -destination "generic/platform=iOS" \
-            -archivePath ../build/SuperApp.xcarchive \
+            -archivePath ../build/NexusBlx.xcarchive \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee ../build_xcode.log; then
-            grep -E "error:|fatal error:" ../build_xcode.log | head -n 15 | while IFS= read -r line; do
+            grep -E "error:|fatal error:" ../build_xcode.log | head -n 20 | while IFS= read -r line; do
               echo "::error::$line"
             done
             exit 65
           fi
 
-      - name: 9. Đóng gói file SuperApp-Unsigned.ipa sạch
+      - name: 4. Đóng gói file NexusBlx-iOS-v1.0.0.ipa sạch
         run: |
-          rm -rf build/Payload build/SuperApp-Unsigned.ipa
+          rm -rf build/Payload build/NexusBlx-iOS-v1.0.0.ipa
           mkdir -p build/Payload ios-app/releases
-          cp -R build/SuperApp.xcarchive/Products/Applications/SuperApp.app build/Payload/
+          cp -R build/NexusBlx.xcarchive/Products/Applications/NexusBlx.app build/Payload/
           cd build
-          zip -r -q SuperApp-Unsigned.ipa Payload
-          ls -lh SuperApp-Unsigned.ipa
-          cp SuperApp-Unsigned.ipa ../ios-app/releases/SuperApp-Unsigned.ipa
+          zip -r -q NexusBlx-iOS-v1.0.0.ipa Payload
+          ls -lh NexusBlx-iOS-v1.0.0.ipa
+          cp NexusBlx-iOS-v1.0.0.ipa ../ios-app/releases/NexusBlx-iOS-v1.0.0.ipa
 
-      - name: 10. Xuất file SuperApp-Unsigned.ipa lên GitHub Artifacts
+      - name: 5. Xuất file NexusBlx-iOS-v1.0.0.ipa lên GitHub Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SuperApp-Unsigned-IPA-v2.9.0
-          path: build/SuperApp-Unsigned.ipa
+          name: NexusBlx-iOS-IPA-v1.0.0
+          path: build/NexusBlx-iOS-v1.0.0.ipa
           retention-days: 30
 
-      - name: 11. Lưu trực tiếp link tải 1 chạm vào nhánh & GitHub Release v2.9.0
+      - name: 6. Lưu trực tiếp IPA vào nhánh & GitHub Release nexusblx-v1.0.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f ios-app/releases/SuperApp-Unsigned.ipa
-          git commit -m "chore(release): publish SuperApp-Unsigned.ipa v2.9.0 Official" || true
+          git add -f ios-app/releases/NexusBlx-iOS-v1.0.0.ipa
+          git commit -m "chore(release): publish NexusBlx-iOS-v1.0.0.ipa Official" || true
           git push origin HEAD:${{ github.ref_name }} || true
 
-          TAG="v2.9.0"
+          TAG="nexusblx-v1.0.0"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.9.0.apk --clobber -R "${{ github.repository }}" || true
+            gh release upload "$TAG" build/NexusBlx-iOS-v1.0.0.ipa --clobber -R "${{ github.repository }}" || true
           else
-            gh release create "$TAG" build/SuperApp-Unsigned.ipa android-app/releases/SuperApp-VN-Android-v2.9.0.apk \
+            gh release create "$TAG" build/NexusBlx-iOS-v1.0.0.ipa \
               -R "${{ github.repository }}" \
-              --title "SuperApp VN v2.9.0 Official — Zero-Lag Ring-Buffer Voice + Sharp 720p HD Video & Screen Share" \
-              --notes "Bản Chính Thức v2.9.0: Sửa triệt để lag/đứt khúc khi gọi Android ↔ iPhone bằng Bộ đệm vòng Jitter Ring-Buffer liên tục + Fast-Path Server không khoá SQLite (<0.5ms), kích âm lượng Mic/Loa ngoài +22dB cực to rõ (bỏ giới hạn -14dB của iOS voiceChat và bóp mic VOICE_COMMUNICATION trên Android), nâng độ nét Camera & Share Màn hình lên HD 720p/960p sắc nét." || true
+              --title "NexusBlx iOS v1.0.0 Official — Roblox Storefront & 24/7 Order Alert Center" \
+              --notes "Ứng dụng iPhone chính thức của NexusBlx (nexusaivn.site): Mua Robux tự tính thuế 30%, Cày thuê Blox Fruits, Kho Acc tự động & Trung tâm Chủ Shop báo chuông đơn hàng mới 24/7 kể cả khi khoá máy." || true
           fi
