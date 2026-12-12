@@ -7,18 +7,18 @@ private struct ApiErrorPayload: Decodable {
 }
 
 struct NexusTheme {
-    static let bg = Color(red: 0.059, green: 0.059, blue: 0.137)          // #0F0F23
-    static let bgDeep = Color(red: 0.035, green: 0.035, blue: 0.086)      // #090916
-    static let card = Color(red: 0.118, green: 0.110, blue: 0.208)        // #1E1C35
-    static let cardElevated = Color(red: 0.149, green: 0.137, blue: 0.267)// #262344
-    static let primary = Color(red: 0.486, green: 0.227, blue: 0.929)     // #7C3AED
-    static let secondary = Color(red: 0.655, green: 0.545, blue: 0.980)   // #A78BFA
-    static let accent = Color(red: 0.957, green: 0.247, blue: 0.369)      // #F43F5E
-    static let emerald = Color(red: 0.063, green: 0.725, blue: 0.506)     // #10B981
-    static let amber = Color(red: 0.961, green: 0.620, blue: 0.043)       // #F59E0B
+    static let bg = Color(red: 0.043, green: 0.067, blue: 0.125)          // #0B1120 Carbon Slate
+    static let bgDeep = Color(red: 0.055, green: 0.086, blue: 0.157)      // #0E1628
+    static let card = Color(red: 0.075, green: 0.110, blue: 0.180)        // #131C2E Matte Slate Card
+    static let cardElevated = Color(red: 0.102, green: 0.145, blue: 0.231)// #1A253B
+    static let primary = Color(red: 0.055, green: 0.647, blue: 0.914)     // #0EA5E9 Ocean Sky Blue
+    static let secondary = Color(red: 0.220, green: 0.741, blue: 0.973)   // #38BDF8 Crisp Sky
+    static let accent = Color(red: 0.008, green: 0.518, blue: 0.780)      // #0284C7 Deep Ocean
+    static let emerald = Color(red: 0.063, green: 0.725, blue: 0.506)     // #10B981 Robux Emerald
+    static let amber = Color(red: 0.961, green: 0.620, blue: 0.043)       // #F59E0B Gold Rating
     static let textPrimary = Color(red: 0.973, green: 0.980, blue: 0.988) // #F8FAFC
     static let textMuted = Color(red: 0.580, green: 0.639, blue: 0.722)   // #94A3B8
-    static let border = Color(red: 0.486, green: 0.227, blue: 0.929).opacity(0.32)
+    static let border = Color(red: 0.580, green: 0.639, blue: 0.722).opacity(0.16)
 
     static func vnd(_ value: Int) -> String {
         let fmt = NumberFormatter()

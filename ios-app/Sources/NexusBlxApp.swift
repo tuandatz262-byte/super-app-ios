@@ -87,6 +87,14 @@ struct NexusBlxApp: App {
             .task {
                 OrderAlertEngine.shared.requestPermissionIfNeeded()
                 await store.bootstrapAll()
+                if store.isAdmin {
+                    selectedTab = 5
+                }
+            }
+            .onChange(of: store.isAdmin) { isAdm in
+                if isAdm {
+                    selectedTab = 5
+                }
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .background && store.isAdmin {

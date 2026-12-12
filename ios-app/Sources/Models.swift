@@ -9,7 +9,7 @@ struct ShopInfo: Codable {
     var discord_url: String = ""
     var youtube_url: String = ""
     var working_hours: String = "08:30 - 23:30"
-    var ipa_url: String = "https://nexusaivn.site/downloads/NexusBlx-iOS-v1.0.0.ipa"
+    var ipa_url: String? = nil
     var app_version: String = "1.0.0"
     var card_fee_pct: Int = 15
 }

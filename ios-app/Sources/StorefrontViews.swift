@@ -42,6 +42,8 @@ struct PillTag: View {
 struct ExploreHomeView: View {
     @EnvironmentObject var store: NexusStoreModel
     @Binding var selectedTab: Int
+    @State private var boardTab: Int = 0
+    @State private var showFloatingNotice: Bool = false
 
     private var totalRobuxStock: Int {
         store.robuxTiers.reduce(0) { $0 + $1.stock_robux }
@@ -51,53 +53,17 @@ struct ExploreHomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    // Live Announcement Strip
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(NexusTheme.emerald)
-                            .frame(width: 8, height: 8)
-                        Text(store.shop.announcement.isEmpty ? "NexusBlx Official · Duyệt đơn siêu tốc 24/7" : store.shop.announcement)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(NexusTheme.textPrimary)
-                            .lineLimit(2)
-                    }
-                    .padding(11)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(NexusTheme.primary.opacity(0.18))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                    // First-time Owner Setup Notice
-                    if store.totalRegisteredUsers == 0 && store.currentUser == nil {
-                        VStack(alignment: .leading, spacing: 8) {
-                            PillTag(text: "Khởi Tạo Chủ Shop Lần Đầu", color: NexusTheme.emerald)
-                            Text("Tài khoản đăng ký đầu tiên sẽ tự động nhận quyền Chủ Shop (Admin) và bật chuông báo đơn mới 24/7 trên chiếc iPhone này!")
-                                .font(.footnote)
-                                .foregroundStyle(NexusTheme.textPrimary)
-                            Button {
-                                selectedTab = 4
-                            } label: {
-                                Label("Tạo Tài Khoản Chủ Shop Ngay", systemImage: "crown.fill")
-                                    .font(.subheadline.weight(.bold))
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(NexusTheme.emerald)
-                                    .foregroundStyle(Color.black)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                        }
-                        .gamingCard(glowing: true)
-                    }
-
-                    // Hero Showcase
+                    // Clean Hero Showcase (Zero cluttered top strips)
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            PillTag(text: "AES-256 Bảo Mật", color: NexusTheme.accent)
+                            PillTag(text: "AES-256 Bảo Mật", color: NexusTheme.emerald)
                             Spacer()
                             PillTag(text: String(format: "%.1f ★ (%d)", store.reviewSummary.average, store.reviewSummary.count), color: NexusTheme.amber)
                         }
-                        Text("Shop Robux & Blox Fruits Thế Hệ Mới")
-                            .font(.title2.weight(.heavy))
+                        Text("Mua Robux & Cày Thuê Nhanh, Sạch, Rõ Ràng")
+                            .font(.title3.weight(.heavy))
                             .foregroundStyle(.white)
-                        Text("Mua Robux 120H tự tính thuế 30% không cần mật khẩu · Cày thuê Leviathan, Tộc V4 có ảnh bằng chứng · Kho Acc giao liền 1 giây.")
+                        Text("Nạp Robux 120H tự tính chuẩn thuế 30% không cần mật khẩu · Cày thuê Blox Fruits có ảnh bằng chứng · Kho Acc giao liền 1 giây.")
                             .font(.footnote)
                             .foregroundStyle(NexusTheme.textMuted)
 
@@ -110,7 +76,7 @@ struct ExploreHomeView: View {
                                     .frame(maxWidth: .infinity, minHeight: 44)
                                     .background(NexusTheme.primary)
                                     .foregroundStyle(.white)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             Button {
                                 selectedTab = 2
@@ -118,9 +84,9 @@ struct ExploreHomeView: View {
                                 Label("Cày Thuê & Acc", systemImage: "bolt.fill")
                                     .font(.subheadline.weight(.bold))
                                     .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(NexusTheme.accent)
-                                    .foregroundStyle(.white)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .background(NexusTheme.emerald)
+                                    .foregroundStyle(Color.black)
+                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                         }
 
@@ -130,29 +96,23 @@ struct ExploreHomeView: View {
                         }
                     }
                     .padding(18)
-                    .background(
-                        LinearGradient(
-                            colors: [NexusTheme.cardElevated, NexusTheme.card],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .background(NexusTheme.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .stroke(NexusTheme.primary.opacity(0.55), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(NexusTheme.border, lineWidth: 1)
                     )
 
                     // Hot Boosting Preview
-                    sectionHeader(title: "Gói Cày Thuê Blox Fruits Hot", icon: "flame.fill", color: NexusTheme.accent) {
+                    sectionHeader(title: "Gói Cày Thuê Nổi Bật", icon: "bolt.fill", color: NexusTheme.primary) {
                         selectedTab = 2
                     }
                     ForEach(store.boostPackages.prefix(4)) { pkg in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                PillTag(text: pkg.category, color: NexusTheme.secondary)
+                                PillTag(text: pkg.category, color: NexusTheme.primary)
                                 if !pkg.badge.isEmpty {
-                                    PillTag(text: pkg.badge, color: NexusTheme.accent)
+                                    PillTag(text: pkg.badge, color: NexusTheme.amber)
                                 }
                                 Spacer()
                                 Text("Đã cày \(pkg.sold_count)")
@@ -186,60 +146,66 @@ struct ExploreHomeView: View {
                         .gamingCard()
                     }
 
-                    // Recent Live Orders & Reviews
-                    if !store.recentOrders.isEmpty {
-                        Text("Đơn Hàng Vừa Đặt Trực Tiếp")
+                    // SINGLE UNIFIED BOARD (1 Bảng Duy Nhất)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Bảng Hoạt Động & Lưu Ý")
                             .font(.headline)
                             .foregroundStyle(.white)
-                        VStack(spacing: 8) {
-                            ForEach(store.recentOrders.prefix(5)) { ro in
-                                HStack {
-                                    Image(systemName: "checkmark.seal.fill")
-                                        .foregroundStyle(NexusTheme.emerald)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("\(ro.user_masked) đặt \(ro.item_title)")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.white)
-                                        Text(NexusTheme.timeAgo(ro.created_at))
-                                            .font(.caption2)
-                                            .foregroundStyle(NexusTheme.textMuted)
-                                    }
-                                    Spacer()
-                                    Text(NexusTheme.vnd(ro.price_vnd))
-                                        .font(.caption.monospaced().weight(.bold))
-                                        .foregroundStyle(NexusTheme.emerald)
-                                }
-                                .padding(.vertical, 4)
-                            }
-                        }
-                        .gamingCard()
-                    }
 
-                    if !store.reviews.isEmpty {
-                        Text("Đánh Giá Khách Hàng Xác Thực")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                        ForEach(store.reviews.prefix(3)) { rv in
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack {
-                                    Text(rv.username_masked)
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(.white)
-                                    Spacer()
-                                    Text(String(repeating: "★", count: max(1, rv.rating)))
-                                        .font(.caption)
-                                        .foregroundStyle(NexusTheme.amber)
+                        Picker("Bảng", selection: $boardTab) {
+                            Text("Đơn Mới").tag(0)
+                            Text("Đánh Giá").tag(1)
+                            Text("Lưu Ý").tag(2)
+                        }
+                        .pickerStyle(.segmented)
+
+                        if boardTab == 0 {
+                            if store.recentOrders.isEmpty {
+                                Text("Các đơn đặt mới sẽ hiển thị tại bảng này.")
+                                    .font(.caption)
+                                    .foregroundStyle(NexusTheme.textMuted)
+                            } else {
+                                ForEach(store.recentOrders.prefix(5)) { ro in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("\(ro.user_masked) đặt \(ro.item_title)")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                            Text(NexusTheme.timeAgo(ro.created_at))
+                                                .font(.caption2)
+                                                .foregroundStyle(NexusTheme.textMuted)
+                                        }
+                                        Spacer()
+                                        Text(NexusTheme.vnd(ro.price_vnd))
+                                            .font(.caption.monospaced().weight(.bold))
+                                            .foregroundStyle(NexusTheme.emerald)
+                                    }
+                                    .padding(.vertical, 3)
                                 }
-                                Text("Đơn: \(rv.item_title)")
-                                    .font(.caption2)
-                                    .foregroundStyle(NexusTheme.secondary)
-                                Text(rv.comment)
-                                    .font(.footnote)
-                                    .foregroundStyle(NexusTheme.textPrimary)
                             }
-                            .gamingCard()
+                        } else if boardTab == 1 {
+                            ForEach(store.reviews.prefix(4)) { rv in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(rv.username_masked).font(.caption.weight(.bold)).foregroundStyle(.white)
+                                        Spacer()
+                                        Text(String(repeating: "★", count: max(1, rv.rating))).font(.caption2).foregroundStyle(NexusTheme.amber)
+                                    }
+                                    Text(rv.comment).font(.caption).foregroundStyle(NexusTheme.textMuted)
+                                }
+                                .padding(.vertical, 3)
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("1. Gửi kèm Mã Dự Phòng 2FA khi đặt Cày Thuê để Shop vào cày ngay.")
+                                Text("2. Không vào đè game khi đơn đang ở trạng thái Đang Cày.")
+                                Text("3. Đơn chưa đủ điều kiện được hoàn 100% tiền về ví tự động.")
+                            }
+                            .font(.caption)
+                            .foregroundStyle(NexusTheme.textMuted)
                         }
                     }
+                    .gamingCard()
                 }
                 .padding(16)
             }
@@ -247,6 +213,14 @@ struct ExploreHomeView: View {
             .navigationTitle(store.shop.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showFloatingNotice = true
+                    } label: {
+                        Image(systemName: "bell.fill")
+                            .foregroundStyle(NexusTheme.secondary)
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         selectedTab = 3
@@ -266,6 +240,37 @@ struct ExploreHomeView: View {
             }
             .refreshable {
                 await store.bootstrapAll()
+            }
+            .sheet(isPresented: $showFloatingNotice) {
+                VStack(alignment: .leading, spacing: 14) {
+                    PillTag(text: "Thông Báo Nổi", color: NexusTheme.emerald)
+                    Text("Thông Báo Từ \(store.shop.name)")
+                        .font(.title3.weight(.heavy))
+                        .foregroundStyle(.white)
+                    Text(store.shop.announcement.isEmpty ? "Chào mừng bạn đến với hệ thống NexusBlx!" : store.shop.announcement)
+                        .font(.subheadline)
+                        .foregroundStyle(NexusTheme.textPrimary)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(NexusTheme.bgDeep)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Text("Giờ hoạt động: \(store.shop.working_hours)")
+                        .font(.caption)
+                        .foregroundStyle(NexusTheme.textMuted)
+                    Button {
+                        showFloatingNotice = false
+                    } label: {
+                        Text("Đã Hiểu")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(NexusTheme.primary)
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+                .padding(22)
+                .background(NexusTheme.card.ignoresSafeArea())
+                .presentationDetents([.medium])
             }
         }
     }
